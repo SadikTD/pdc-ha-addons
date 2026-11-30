@@ -1,0 +1,21 @@
+name: Newt (Pangolin tunnel)
+version: "1.0.0"
+slug: newt
+description: Connects Home Assistant to your own Pangolin server, so ha.sadik-hossain.com reaches it without port forwarding
+url: https://github.com/SadikTD/pdc-ha-addons/tree/main/newt
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: services
+boot: auto
+# Host network: Pangolin targets can be 127.0.0.1:8123 (HA) or any LAN address (cameras, Sentinel).
+host_network: true
+options:
+  endpoint: "https://pangolin.sadik-hossain.com"
+  id: ""
+  secret: ""
+schema:
+  endpoint: url
+  id: str
+  secret: password

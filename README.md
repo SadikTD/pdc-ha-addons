@@ -88,3 +88,7 @@ Checks the Valorant daily store right after it resets and WhatsApps you (through
 - Checks after the 00:00 UTC reset and every 6 hours (Night Market, bundles); each wishlist skin is alerted once per store.
 
 See [valorant_store/DOCS.md](valorant_store/DOCS.md). Riot's store API is unofficial and can change without notice.
+
+## Newt (Pangolin tunnel)
+
+Connects Home Assistant to a self-hosted Pangolin server (on a free Oracle VM), so `ha.sadik-hossain.com` reaches HA from anywhere without port forwarding or Tailscale Funnel. See [newt/DOCS.md](newt/DOCS.md).
