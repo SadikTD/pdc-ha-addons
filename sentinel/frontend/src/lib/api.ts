@@ -48,6 +48,7 @@ export type Settings = {
   presence?: PresenceSettings;
   animals?: ("cat" | "dog")[];
   cat_watch?: CatWatchSettings;
+  app_addresses?: string[];
   drive: {
     backup_alerts: boolean;
     backup_saved: boolean;

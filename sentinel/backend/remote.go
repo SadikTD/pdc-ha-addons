@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,7 +115,7 @@ func (rm *Remote) Start(routes http.Handler) {
 		Introducer: env("SENTINEL_INTRODUCER", defaultIntroducer),
 		Name:       "Sentinel",
 		Version:    version,
-		LANAddrs:   rm.lanAddrs,
+		LANAddrs:   func() []string { return slices.Concat(rm.lanAddrs(), a.settings.Get().AppAddresses) },
 		Logf:       logf,
 		ServerTLS:  tlsConf,
 		ServeRelay: func(c *quic.Conn) { srv.ServeQUICConn(c) },

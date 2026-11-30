@@ -4,7 +4,7 @@ import clsx from "clsx";
 import QRCode from "qrcode";
 import { Bell, Check, Copy, Download, Globe, Home, KeyRound, Loader2, LogOut, Pencil, Plus, Send, ShieldCheck, Smartphone, Trash2, Upload, UserRound, Users, X } from "lucide-react";
 import { Button, Card, Field, IconButton, SectionTitle, Toggle, inputCls } from "./ui";
-import { api, type AppSession, type AppStatus, type AppUser, type AppUserInput, type Camera, type PushStatus } from "../lib/api";
+import { api, type AppSession, type AppStatus, type AppUser, type AppUserInput, type Camera, type PushStatus, type Settings } from "../lib/api";
 import { fmtAgo } from "../lib/format";
 import { useToast } from "../lib/toast";
 
@@ -12,7 +12,7 @@ export const APP_DOWNLOAD = "https://github.com/SadikTD/pdc-ha-addons/releases/l
 
 // The Sentinel app: the server's ID (with a QR code the app scans), who may log in,
 // and which phones are signed in.
-export function AppAccessCard({ cameras }: { cameras: Camera[] }) {
+export function AppAccessCard({ cameras, draft, set }: { cameras: Camera[]; draft: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
   const toast = useToast();
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [users, setUsers] = useState<AppUser[] | null>(null);
@@ -109,6 +109,15 @@ export function AppAccessCard({ cameras }: { cameras: Camera[] }) {
               <ShieldCheck className="size-3.5" /> end-to-end encrypted
             </span>
           </div>
+
+          <Field label="Extra addresses" hint="host:port the app also tries, comma separated, e.g. a Pangolin UDP resource that forwards to port 8555. Faster than the relay on mobile data.">
+            <input
+              className={inputCls}
+              value={(draft.app_addresses ?? []).join(", ")}
+              placeholder="pangolin.example.com:8555"
+              onChange={(e) => set("app_addresses", e.target.value.split(",").map((s) => s.trim()).filter(Boolean))}
+            />
+          </Field>
 
           <div>
             <div className="mb-2 flex items-center justify-between">

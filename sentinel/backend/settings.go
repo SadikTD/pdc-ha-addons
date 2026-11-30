@@ -86,6 +86,10 @@ type Settings struct {
 	// A cat seen on a camera where it doesn't belong (shut out at the door): Alexa says
 	// so and WhatsApp pictures follow until it's gone.
 	CatWatch CatWatch `json:"cat_watch"`
+	// Extra host:port addresses the app also tries, e.g. a Pangolin UDP resource that
+	// forwards to Sentinel's port 8555. Faster than the Cloudflare relay when the phone
+	// can't hole-punch (mobile data).
+	AppAddresses []string `json:"app_addresses"`
 }
 
 // CatWatch watches some cameras for a cat that stays, at any hour, and keeps alerting

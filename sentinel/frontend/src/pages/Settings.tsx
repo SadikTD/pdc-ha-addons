@@ -205,7 +205,7 @@ export function SettingsPage() {
         <CatWatchCard draft={draft} set={set} cameras={saved.cameras} />
       </div>
 
-      <AppAccessCard cameras={saved.cameras} />
+      <AppAccessCard cameras={saved.cameras} draft={draft} set={set} />
 
       <AnimatePresence>
         {dirty && (
