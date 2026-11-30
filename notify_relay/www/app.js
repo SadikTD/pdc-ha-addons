@@ -75,3 +75,43 @@ $('test').addEventListener('click', async () => {
 });
 refresh();
 setInterval(refresh, 5000);
+
+// Pages
+function showTab() {
+  const tab = location.hash === '#settings' ? 'settings' : 'overview';
+  $('page-overview').hidden = tab !== 'overview';
+  $('page-settings').hidden = tab !== 'settings';
+  document.querySelectorAll('[data-tab]').forEach((a) => (a.dataset.tab === tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  if (tab === 'settings') loadSettings();
+}
+window.addEventListener('hashchange', showTab);
+
+// Settings: pick the recipient number or a group the bridge's WhatsApp account is in.
+const say = (text, cls = 'muted') => { $('settings-msg').textContent = text; $('settings-msg').className = cls; };
+
+async function loadSettings() {
+  say('Loading chats...');
+  const saved = await fetch('api/settings').then((r) => r.json());
+  const res = await fetch('api/chats');
+  const list = await res.json().catch(() => ({}));
+  const opts = [`<option value="">My number (${esc(saved.recipient || 'not set')})</option>`];
+  const groups = res.ok ? list.groups : [];
+  for (const g of groups) opts.push(`<option value="${esc(g.id)}">${esc(g.name)} (group, ${g.size} members)</option>`);
+  if (saved.target && !groups.some((g) => g.id === saved.target)) opts.push(`<option value="${esc(saved.target)}">Saved group (${esc(saved.target)})</option>`);
+  $('target').innerHTML = opts.join('');
+  $('target').value = saved.target;
+  if (res.ok) say(`${groups.length} group${groups.length === 1 ? '' : 's'} found.`);
+  else say(`Couldn't load groups: ${list.error || res.status}`, 'bad');
+}
+
+$('refresh').addEventListener('click', loadSettings);
+$('save').addEventListener('click', async () => {
+  $('save').disabled = true;
+  say('Saving...');
+  const res = await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: $('target').value }) });
+  const r = await res.json().catch(() => ({}));
+  $('save').disabled = false;
+  if (res.ok) say(`Saved. Messages now go to ${$('target').selectedOptions[0].textContent}.`, 'ok');
+  else say(r.error || 'Saving failed', 'bad');
+});
+showTab();

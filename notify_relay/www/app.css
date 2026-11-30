@@ -37,3 +37,12 @@ button:focus-visible { outline: var(--s-1) solid var(--accent-ink); outline-offs
 .recent li { background: var(--surface); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3) var(--s-4); white-space: pre-wrap; overflow-wrap: anywhere; }
 .recent time { color: var(--muted); font-size: var(--fs-sm); margin-right: var(--s-3); }
 code { background: var(--surface-2); padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); }
+.tabs { display: flex; gap: var(--s-2); margin-top: var(--s-5); border-bottom: var(--line) solid var(--hair); }
+.tabs a { color: var(--muted); text-decoration: none; padding: var(--s-3) var(--s-4); border-bottom: var(--s-1) solid transparent; }
+.tabs a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs a:focus-visible { outline: var(--s-1) solid var(--accent-ink); }
+.settings { max-width: var(--page-max); }
+.settings label { font-weight: 600; }
+.row { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; }
+select { flex: 1; min-width: var(--card-min); background: var(--surface-2); color: var(--ink); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3); font: inherit; }
+select:focus-visible { outline: var(--s-1) solid var(--accent-ink); }

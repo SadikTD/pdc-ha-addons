@@ -104,8 +104,9 @@ test('images go to the recipient or a joined group only', async () => {
   assert.equal((await post(s, '/send-image', { ...img, to: '+15550000003', idempotencyKey: 'sentinel:e1:4' })).status, 403);
   assert.equal((await post(s, '/send-image', { ...img, image: 'aGVsbG8=', to: '+15550000002', idempotencyKey: 'sentinel:e1:5' })).status, 400);
   assert.deepEqual(sent.map(x => x[0]), ['120363000000000001@g.us', '15550000002@s.whatsapp.net']);
-  // Text sends still refuse groups.
-  assert.equal((await post(s, '/send', { to: '120363000000000001@g.us', text: 'hi', idempotencyKey: 'k9' })).status, 403);
+  // Text sends may go to a joined group too, never to one the account isn't in.
+  assert.equal((await post(s, '/send', { to: '120363000000000001@g.us', text: 'hi', idempotencyKey: 'k9' })).status, 200);
+  assert.equal((await post(s, '/send', { to: '120363999999999999@g.us', text: 'hi', idempotencyKey: 'k10' })).status, 403);
   s.close();
 });
 

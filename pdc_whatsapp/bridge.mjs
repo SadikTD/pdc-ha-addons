@@ -140,10 +140,10 @@ export function createHandler({ options, ledger, wa, events }) {
     if ((!image && !text.trim()) || text.length > MAX_TEXT || !/^[\w:.-]{1,120}$/.test(key)) return reply(res, 400, { status: 'bad_request' });
     if (image && (!media || media.length < 100 || media[0] !== 0xff || media[1] !== 0xd8)) return reply(res, 400, { status: 'bad_request', error: 'image must be a base64 JPEG' });
     // A leaked token must never let anyone message arbitrary numbers: only the recipient,
-    // or (for images) a group this account is already a member of.
+    // or a group this account is already a member of.
     let jid = null;
     if (digits(body.to) === options.recipient && !String(body.to).includes('@')) jid = `${options.recipient}@s.whatsapp.net`;
-    else if (image && /^[\d-]{5,40}@g\.us$/.test(String(body.to))) {
+    else if (/^[\d-]{5,40}@g\.us$/.test(String(body.to))) {
       const groups = await wa.groups().catch(() => []);
       if (groups.some(g => g.id === body.to)) jid = body.to;
     }

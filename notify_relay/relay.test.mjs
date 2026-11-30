@@ -52,6 +52,6 @@ test('forwarder: sends, retries while the bridge is down, keeps order, drops rej
   assert.deepEqual(got, ['one', 'two']); assert.equal(f.queue.length, 0); assert.equal(f.status.lastError, null);
   const bad = createForwarder({ url, token: 'tok', recipient: '+1999', retryMs: 50 });
   await bad.send('x', 'k3');
-  assert.equal(bad.queue.length, 0); assert.match(bad.status.lastError, /recipient/);
+  assert.equal(bad.queue.length, 0); assert.match(bad.status.lastError, /Settings/);
   f.stop(); bad.stop(); srv.close();
 });

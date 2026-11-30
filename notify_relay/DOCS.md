@@ -22,6 +22,8 @@ It keeps each account's web app open in its own Chromium on the Pi and catches t
 3. When the app has loaded, press **Done**. Don't open busy channels in the view; leave it on your own DM or the friends list.
 4. Press **Send test message** to check WhatsApp delivery.
 
+**Settings** (tab at the top) picks where messages go: your number (PDC Monitor's recipient) or any WhatsApp group PDC Monitor's account is in. **Refresh** reloads the group list.
+
 If an account gets signed out, you get a WhatsApp message asking you to sign in again. If WhatsApp is down, messages wait and are retried for up to a day.
 
 ## Notes

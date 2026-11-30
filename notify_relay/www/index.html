@@ -15,6 +15,11 @@
     </div>
     <button id="test" type="button">Send test message</button>
   </header>
+  <nav class="tabs" aria-label="Pages">
+    <a href="#overview" data-tab="overview">Overview</a>
+    <a href="#settings" data-tab="settings">Settings</a>
+  </nav>
+  <div id="page-overview">
   <p id="setup" class="banner" hidden>Set <code>bridge_token</code> (PDC Monitor's API token) and <code>recipient</code> in this add-on's Configuration tab. Until then, messages are caught but not sent.</p>
   <section id="summary" class="summary" aria-live="polite"></section>
   <section id="viewer" class="viewer" hidden>
@@ -29,6 +34,20 @@
   <section id="accounts" class="accounts"></section>
   <h2>Recent messages</h2>
   <ol id="recent" class="recent"></ol>
+  </div>
+  <div id="page-settings" hidden>
+    <h2>Where messages go</h2>
+    <section class="card settings">
+      <label for="target">Send to</label>
+      <div class="row">
+        <select id="target"></select>
+        <button id="refresh" type="button" class="ghost">Refresh</button>
+        <button id="save" type="button">Save</button>
+      </div>
+      <p id="settings-msg" class="muted" role="status"></p>
+      <p class="muted">You can pick your own number (PDC Monitor's recipient) or any WhatsApp group that PDC Monitor's WhatsApp account is in. Added the account to a new group? Press Refresh.</p>
+    </section>
+  </div>
 </main>
 <script src="app.js"></script>
 </body>

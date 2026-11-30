@@ -192,7 +192,8 @@ export function chromiumMemoryMb() {
 
 // Posts messages to the PDC WhatsApp Bridge (POST /send). Messages wait in a
 // queue while the bridge or WhatsApp is down and are retried for a day; the
-// bridge's ledger makes a retry of an already-sent key a no-op.
+// bridge's ledger makes a retry of an already-sent key a no-op. `recipient`
+// is a number, a group id (…@g.us), or a function returning one.
 export function createForwarder({ url, token, recipient, fetchFn = fetch, log = () => {}, retryMs = 20000 }) {
   const queue = [], recent = [];
   const status = { lastError: null, lastSent: null };
@@ -211,14 +212,14 @@ export function createForwarder({ url, token, recipient, fetchFn = fetch, log = 
           const res = await fetchFn(`${url()}/send`, {
             method: 'POST', signal: AbortSignal.timeout(30000),
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ to: recipient, text: item.text, idempotencyKey: item.key }),
+            body: JSON.stringify({ to: typeof recipient === 'function' ? recipient() : recipient, text: item.text, idempotencyKey: item.key }),
           });
           code = res.status;
         } catch (e) { status.lastError = `bridge unreachable: ${e.message}`; }
         if (code === 200 || code === 409) { queue.shift(); note(item, 'sent'); status.lastSent = Date.now(); status.lastError = null; continue; }
         if ([400, 401, 403, 404, 413].includes(code)) {
           queue.shift(); note(item, `rejected (${code})`);
-          status.lastError = { 401: 'bridge token is wrong', 403: 'recipient must be the PDC bridge recipient number' }[code] || `bridge rejected the message (${code})`;
+          status.lastError = { 401: 'bridge token is wrong', 403: 'the chosen chat is not allowed: pick it again in Settings' }[code] || `bridge rejected the message (${code})`;
           log(`send ${item.key} rejected: ${code}`);
           continue;
         }

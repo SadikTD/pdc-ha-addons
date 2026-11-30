@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { extname, join, normalize } from 'node:path';
@@ -25,7 +25,30 @@ const accounts = (options.accounts || []).filter((a) => SERVICES[a.service] && a
 // Add-on hostnames are "<repo>-<slug>", so the bridge sits next to us as "<repo>-pdc-whatsapp".
 const bridgeUrl = () => (options.bridge_url || `http://${hostname().replace(/notify-relay$/, 'pdc-whatsapp')}:8787`).replace(/\/$/, '');
 
-const forwarder = createForwarder({ url: bridgeUrl, token: options.bridge_token || '', recipient: options.recipient || '', log });
+// Where messages go, chosen in Settings: '' (the recipient number) or a group id.
+const SETTINGS = join(DATA, 'settings.json');
+let settings = { target: '' };
+try { settings = { ...settings, ...JSON.parse(readFileSync(SETTINGS, 'utf8')) }; } catch {}
+const target = () => settings.target || options.recipient || '';
+const GROUP = /^[\d-]{5,40}@g\.us$/;
+
+const forwarder = createForwarder({ url: bridgeUrl, token: options.bridge_token || '', recipient: target, log });
+
+// The chats the bridge allows: its recipient number and the groups its account is in.
+async function chats() {
+  const res = await fetch(`${bridgeUrl()}/chats`, { headers: { Authorization: `Bearer ${options.bridge_token || ''}` }, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(res.status === 401 ? 'bridge token is wrong' : res.status === 503 ? 'WhatsApp is not connected right now' : `bridge answered ${res.status}`);
+  return res.json();
+}
+
+function readBody(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch { reject(new Error('bad json')); } });
+    req.on('error', reject);
+  });
+}
 
 const runners = accounts.map((account, index) => createAccount({
   index, account, dataDir: DATA, log,
@@ -91,6 +114,26 @@ const server = createServer(async (req, res) => {
       if (i < 0) return send(res, 404, { error: 'no such account' });
       if (m[2] === 'open') await openViewer(i); else closeViewer(i);
       return send(res, 200, { ok: true });
+    }
+    if (req.method === 'GET' && pathname === '/api/settings') return send(res, 200, { target: settings.target, recipient: options.recipient || '' });
+    if (req.method === 'GET' && pathname === '/api/chats') {
+      try { return send(res, 200, await chats()); } catch (e) { return send(res, 502, { error: e.message }); }
+    }
+    if (req.method === 'POST' && pathname === '/api/settings') {
+      let body;
+      try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad request' }); }
+      const t = typeof body.target === 'string' ? body.target : null;
+      if (t === null || (t !== '' && !GROUP.test(t))) return send(res, 400, { error: 'pick your number or one of the groups' });
+      if (t) {
+        let list;
+        try { list = await chats(); } catch (e) { return send(res, 502, { error: `can't check the group: ${e.message}` }); }
+        if (!list.groups.some((g) => g.id === t)) return send(res, 400, { error: 'the WhatsApp account is not in that group' });
+      }
+      settings = { ...settings, target: t };
+      writeFileSync(`${SETTINGS}.tmp`, JSON.stringify(settings));
+      renameSync(`${SETTINGS}.tmp`, SETTINGS);
+      log(`messages now go to ${t || 'the recipient number'}`);
+      return send(res, 200, { ok: true, target: t });
     }
     if (req.method === 'POST' && pathname === '/api/test') {
       await forwarder.send('*Notify Relay*\nTest message: forwarding to WhatsApp works.', `nr:test:${Date.now()}`);
