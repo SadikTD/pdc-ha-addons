@@ -16,9 +16,16 @@ export const SERVICES = {
 
 export const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'account';
 
+// WhatsApp layout:
+//   *Towhid Rafid*
+//   hey
+//   _Slack · Sadik GAMURS_
+// The account name is left out when it just repeats the service ("Discord").
 export function formatMessage(account, n) {
-  const head = `*[${SERVICES[account.service].label} · ${account.name}]* ${n.title}`.trim();
-  return (n.body ? `${head}\n${n.body}` : head).slice(0, 4000);
+  const label = SERVICES[account.service].label;
+  const sender = n.title.replace(/^New message (from|in) /, '').trim() || label;
+  const where = account.name.toLowerCase() === label.toLowerCase() ? label : `${label} · ${account.name}`;
+  return [`*${sender}*`, n.body.trim(), `_${where}_`].filter(Boolean).join('\n').slice(0, 4000);
 }
 
 // Slack/Discord give each notification a tag; the same message can fire twice
@@ -73,12 +80,19 @@ export function createAccount({ index, account, dataDir, onNotify, onLogin, log 
   const state = { name: account.name, service: account.service, status: 'starting', loggedIn: null, lastNotify: null, restarts: 0, error: null };
   let xvfb, chrome, browser, page, stopped = false, checkTimer;
 
-  const kill = () => {
+  // Asks Chromium to quit so it writes cookies and storage (the sign-ins) to
+  // disk, and only force-kills it if it hasn't quit after 8 s.
+  async function kill() {
     clearInterval(checkTimer);
-    browser?.close().catch(() => {});
+    const proc = chrome;
+    if (proc && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise((r) => proc.once('exit', r));
+      try { await (await browser.newBrowserCDPSession()).send('Browser.close'); } catch { try { proc.kill('SIGTERM'); } catch {} }
+      await Promise.race([exited, sleep(8000)]);
+    }
     for (const p of [chrome, xvfb]) { try { p?.kill('SIGKILL'); } catch {} }
     browser = page = chrome = xvfb = null;
-  };
+  }
 
   async function start() {
     mkdirSync(profile, { recursive: true });
@@ -137,7 +151,7 @@ export function createAccount({ index, account, dataDir, onNotify, onLogin, log 
     if (stopped || state.status === 'restarting') return;
     state.status = 'restarting'; state.error = why; state.restarts++;
     log(`${account.name}: ${why}, restarting`);
-    kill();
+    await kill();
     await sleep(Math.min(60000, 5000 * state.restarts));
     run();
   }
@@ -149,7 +163,7 @@ export function createAccount({ index, account, dataDir, onNotify, onLogin, log 
   return {
     state, display,
     start: run,
-    stop() { stopped = true; kill(); },
+    stop() { stopped = true; return kill(); },
     // Sends the page back to the account's home, e.g. after a sign-in landed elsewhere.
     async home() { await page?.goto(svc.home, { waitUntil: 'domcontentloaded' }).catch(() => {}); setTimeout(checkLogin, 5000); },
   };

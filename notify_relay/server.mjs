@@ -35,7 +35,7 @@ const runners = accounts.map((account, index) => createAccount({
   },
   onLogin: (acct, ok) => {
     if (ok) return;
-    const text = `*[Notify Relay]* ${SERVICES[acct.service].label} · ${acct.name} is signed out, so its messages aren't being forwarded. Open Notify Relay in Home Assistant and sign in again.`;
+    const text = `*Notify Relay*\n${SERVICES[acct.service].label} · ${acct.name} is signed out, so its messages aren't being forwarded. Open Notify Relay in Home Assistant and sign in again.`;
     forwarder.send(text, `nr:signout:${index}:${Date.now()}`);
   },
 }));
@@ -93,7 +93,7 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/api/test') {
-      await forwarder.send('*[Notify Relay]* Test message: forwarding to WhatsApp works.', `nr:test:${Date.now()}`);
+      await forwarder.send('*Notify Relay*\nTest message: forwarding to WhatsApp works.', `nr:test:${Date.now()}`);
       return send(res, 200, { ok: true, ...forwarder.status });
     }
     if (req.method === 'GET' && pathname.startsWith('/novnc/')) return serveFile(res, NOVNC, decodeURIComponent(pathname.slice(7)));
@@ -120,4 +120,5 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, () => log(`Notify Relay on :${PORT}, ${runners.length} account(s), bridge ${bridgeUrl()}`));
 if (!options.bridge_token || !options.recipient) log('bridge_token and recipient are not set: messages will be caught but not sent');
 runners.forEach((r) => r.start());
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { runners.forEach((r) => r.stop()); process.exit(0); });
+// Let every Chromium quit cleanly (saves the sign-ins) before the add-on stops.
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, async () => { log('stopping browsers'); await Promise.all(runners.map((r) => r.stop())); process.exit(0); });

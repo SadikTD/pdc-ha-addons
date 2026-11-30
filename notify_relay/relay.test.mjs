@@ -5,9 +5,11 @@ import { SERVICES, formatMessage, keyFor, createForwarder } from './relay.mjs';
 
 const work = { name: 'GAMURS', service: 'slack' };
 
-test('formats a Slack DM like the spike caught it', () => {
-  assert.equal(formatMessage(work, { title: 'New message from MD Abu Sayed Miah', body: 'Hello' }),
-    '*[Slack · GAMURS]* New message from MD Abu Sayed Miah\nHello');
+test('message layout: sender, text, where it came from', () => {
+  assert.equal(formatMessage(work, { title: 'New message from Towhid Rafid', body: 'hey' }), '*Towhid Rafid*\nhey\n_Slack · GAMURS_');
+  // account named like its service: no "Discord · Discord"
+  assert.equal(formatMessage({ name: 'Discord', service: 'discord' }, { title: 'Towhid Rafid', body: 'sup' }), '*Towhid Rafid*\nsup\n_Discord_');
+  assert.equal(formatMessage(work, { title: 'New message in #general', body: '' }), '*#general*\n_Slack · GAMURS_');
 });
 
 test('same tag gives the same key, valid for the bridge', () => {
