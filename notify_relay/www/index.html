@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notify Relay</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Notify Relay</h1>
+      <p class="sub">Slack and Discord notifications, forwarded to WhatsApp. Read-only.</p>
+    </div>
+    <button id="test" type="button">Send test message</button>
+  </header>
+  <p id="setup" class="banner" hidden>Set <code>bridge_token</code> (PDC Monitor's API token) and <code>recipient</code> in this add-on's Configuration tab. Until then, messages are caught but not sent.</p>
+  <section id="summary" class="summary" aria-live="polite"></section>
+  <section id="viewer" class="viewer" hidden>
+    <div class="viewer-bar">
+      <strong id="viewer-title"></strong>
+      <span class="hint">Sign in here. When the app has loaded, press Done and leave it alone.</span>
+      <button id="done" type="button">Done</button>
+    </div>
+    <iframe id="screen" title="Login view"></iframe>
+  </section>
+  <h2>Accounts</h2>
+  <section id="accounts" class="accounts"></section>
+  <h2>Recent messages</h2>
+  <ol id="recent" class="recent"></ol>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

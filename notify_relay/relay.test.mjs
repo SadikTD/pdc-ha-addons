@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { SERVICES, formatMessage, keyFor, createForwarder } from './relay.mjs';
+
+const work = { name: 'GAMURS', service: 'slack' };
+
+test('formats a Slack DM like the spike caught it', () => {
+  assert.equal(formatMessage(work, { title: 'New message from MD Abu Sayed Miah', body: 'Hello' }),
+    '*[Slack · GAMURS]* New message from MD Abu Sayed Miah\nHello');
+});
+
+test('same tag gives the same key, valid for the bridge', () => {
+  const a = keyFor(work, { tag: 'tag_1796063445.477569', title: 'x', body: 'y' });
+  assert.equal(a, keyFor(work, { tag: 'tag_1796063445.477569', title: 'other', body: '' }));
+  assert.match(a, /^[\w:.-]{1,120}$/);
+  // untagged repeats of the same text at different times are different messages
+  assert.notEqual(keyFor(work, { title: 'ok', body: '' }, 1), keyFor(work, { title: 'ok', body: '' }, 2));
+});
+
+test('signed-in detection', () => {
+  assert.ok(SERVICES.slack.loggedIn('https://app.slack.com/client/T033VCGFU/D08SRT5P292?selected_team_id=T033VCGFU'));
+  assert.ok(!SERVICES.slack.loggedIn('https://app.slack.com/workspace-signin?redir=%2Fgantry'));
+  assert.ok(!SERVICES.slack.loggedIn('https://app.slack.com/client'));
+  assert.ok(SERVICES.discord.loggedIn('https://discord.com/channels/@me'));
+  assert.ok(!SERVICES.discord.loggedIn('https://discord.com/login?redirect_to=%2Fchannels%2F%40me'));
+});
+
+test('forwarder: sends, retries while the bridge is down, keeps order, drops rejects', async () => {
+  let up = false; const got = [];
+  const srv = createServer((req, res) => {
+    let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+      if (req.headers.authorization !== 'Bearer tok') { res.writeHead(401); return res.end(); }
+      if (!up) { res.writeHead(503); return res.end(); }
+      const j = JSON.parse(b);
+      if (j.to !== '+8801000000000') { res.writeHead(403); return res.end(); }
+      got.push(j.text); res.writeHead(200); res.end('{}');
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = () => `http://127.0.0.1:${srv.address().port}`;
+  const f = createForwarder({ url, token: 'tok', recipient: '+8801000000000', retryMs: 50 });
+  await f.send('one', 'k1'); await f.send('two', 'k2');
+  assert.equal(f.queue.length, 2); assert.match(f.status.lastError, /503/);
+  up = true;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(got, ['one', 'two']); assert.equal(f.queue.length, 0); assert.equal(f.status.lastError, null);
+  const bad = createForwarder({ url, token: 'tok', recipient: '+1999', retryMs: 50 });
+  await bad.send('x', 'k3');
+  assert.equal(bad.queue.length, 0); assert.match(bad.status.lastError, /recipient/);
+  f.stop(); bad.stop(); srv.close();
+});

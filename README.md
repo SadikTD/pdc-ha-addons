@@ -1,5 +1,11 @@
 # PDC Home Assistant add-ons
 
+## Notify Relay
+
+Forwards Slack and Discord notifications to WhatsApp for phones that drop them (China-ROM Xiaomi without Google push). Keeps each account's web app open, read-only, in its own Chromium on the Pi, catches the notifications it would show and sends them through the PDC WhatsApp Bridge. Several Slack accounts and Discord side by side; sign in from the sidebar's live view; WhatsApp alert if an account gets signed out.
+
+See [notify_relay/DOCS.md](notify_relay/DOCS.md). Tests: `cd notify_relay && npm test`.
+
 ## Sentinel
 
 Reliable 24/7 camera recorder (NVR) with a modern UI, built to keep recording through router restarts and power cuts.

@@ -1,0 +1,12 @@
+{
+  "name": "notify-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "playwright-core": "1.65.1",
+    "ws": "8.23.1"
+  }
+}

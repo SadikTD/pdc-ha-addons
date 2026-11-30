@@ -1,0 +1,39 @@
+/* Notify Relay: PDC Monitor's palette, one accent, status colours only for state. */
+:root {
+  color-scheme: dark;
+  --page: #0b0b0c; --surface: #151516; --surface-2: #1c1c1e;
+  --hair: rgba(255, 255, 255, 0.08); --ink: #f5f5f4; --ink-2: #c3c2b7; --muted: #898781;
+  --accent: #7c6cf6; --accent-ink: #b9b0ff; --on-accent: #ffffff; --screen: #000000;
+  --good-ink: #4cc84c; --warning: #fab219; --critical-ink: #ff7a7a;
+  --s-1: 2px; --s-2: 6px; --s-3: 8px; --s-4: 12px; --s-5: 16px; --s-6: 24px; --s-7: 48px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 10px;
+  --fs-sm: 13px; --fs-md: 15px; --fs-lg: 16px; --fs-xl: 24px;
+  --page-max: 1100px; --card-min: 260px; --line: 1px; --rule: 3px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: var(--fs-md)/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: var(--page-max); margin: 0 auto; padding: var(--s-6) var(--s-5) var(--s-7); }
+header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s-5); }
+h1 { margin: 0; font-size: var(--fs-xl); }
+h2 { margin: var(--s-6) 0 var(--s-3); font-size: var(--fs-md); color: var(--ink-2); font-weight: 600; }
+.sub, .hint, .muted { color: var(--muted); margin: var(--s-1) 0 0; }
+button { background: var(--accent); color: var(--on-accent); border: 0; border-radius: var(--r-md); padding: var(--s-3) var(--s-4); font: inherit; cursor: pointer; }
+button.ghost { background: var(--surface-2); color: var(--ink); border: var(--line) solid var(--hair); }
+button:disabled { opacity: 0.6; cursor: default; }
+button:focus-visible { outline: var(--s-1) solid var(--accent-ink); outline-offset: var(--s-1); }
+.banner { background: var(--surface-2); border-left: var(--rule) solid var(--warning); padding: var(--s-3) var(--s-4); border-radius: var(--r-sm); }
+.summary { display: flex; flex-wrap: wrap; gap: var(--s-3) var(--s-6); margin-top: var(--s-5); color: var(--ink-2); }
+.summary b { color: var(--ink); font-weight: 600; }
+.accounts { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); gap: var(--s-4); }
+.card { background: var(--surface); border: var(--line) solid var(--hair); border-radius: var(--r-lg); padding: var(--s-4); display: grid; gap: var(--s-3); }
+.card h3 { margin: 0; font-size: var(--fs-lg); }
+.chip { font-size: var(--fs-sm); font-weight: 600; }
+.ok { color: var(--good-ink); } .warn { color: var(--warning); } .bad { color: var(--critical-ink); }
+.viewer { margin-top: var(--s-5); background: var(--surface); border: var(--line) solid var(--hair); border-radius: var(--r-lg); overflow: hidden; }
+.viewer-bar { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-3) var(--s-4); border-bottom: var(--line) solid var(--hair); }
+.viewer-bar .hint { flex: 1; }
+.viewer iframe { display: block; width: 100%; aspect-ratio: 1280 / 800; border: 0; background: var(--screen); }
+.recent { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s-2); }
+.recent li { background: var(--surface); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3) var(--s-4); white-space: pre-wrap; overflow-wrap: anywhere; }
+.recent time { color: var(--muted); font-size: var(--fs-sm); margin-right: var(--s-3); }
+code { background: var(--surface-2); padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); }
