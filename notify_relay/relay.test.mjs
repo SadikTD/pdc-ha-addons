@@ -10,6 +10,9 @@ test('message layout: sender, text, where it came from', () => {
   // account named like its service: no "Discord · Discord"
   assert.equal(formatMessage({ name: 'Discord', service: 'discord' }, { title: 'Towhid Rafid', body: 'sup' }), '*Towhid Rafid*\nsup\n_Discord_');
   assert.equal(formatMessage(work, { title: 'New message in #general', body: '' }), '*#general*\n_Slack · GAMURS_');
+  // real Discord server title from the Pi's log, with its invisible marks
+  assert.equal(formatMessage({ name: 'Discord', service: 'discord' }, { title: '⁨Raunak⁩ (⁨#announcements⁩, ⁨Community | Hub⁩)', body: 'new event' }),
+    '*Raunak*\nnew event\n_Discord · #announcements · Community | Hub_');
 });
 
 test('same tag gives the same key, valid for the bridge', () => {

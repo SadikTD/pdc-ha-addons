@@ -21,11 +21,17 @@ export const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-'
 //   hey
 //   _Slack · Sadik GAMURS_
 // The account name is left out when it just repeats the service ("Discord").
+// Discord server messages, "Raunak (#announcements, Community)", put the
+// channel and server in the last line instead.
 export function formatMessage(account, n) {
   const label = SERVICES[account.service].label;
-  const sender = n.title.replace(/^New message (from|in) /, '').trim() || label;
-  const where = account.name.toLowerCase() === label.toLowerCase() ? label : `${label} · ${account.name}`;
-  return [`*${sender}*`, n.body.trim(), `_${where}_`].filter(Boolean).join('\n').slice(0, 4000);
+  // Discord wraps names in invisible direction marks (U+2066-2069).
+  let sender = n.title.replace(/[⁦-⁩]/g, '').replace(/^New message (from|in) /, '').trim() || label;
+  const where = [label];
+  if (account.name.toLowerCase() !== label.toLowerCase()) where.push(account.name);
+  const m = account.service === 'discord' && /^(.+?) \((#.+), (.+)\)$/.exec(sender);
+  if (m) { sender = m[1]; where.push(m[2], m[3]); }
+  return [`*${sender}*`, n.body.trim(), `_${where.join(' · ')}_`].filter(Boolean).join('\n').slice(0, 4000);
 }
 
 // Slack/Discord give each notification a tag; the same message can fire twice
