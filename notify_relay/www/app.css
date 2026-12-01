@@ -46,3 +46,5 @@ code { background: var(--surface-2); padding: var(--s-1) var(--s-2); border-radi
 .row { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; }
 select { flex: 1; min-width: var(--card-min); background: var(--surface-2); color: var(--ink); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3); font: inherit; }
 select:focus-visible { outline: var(--s-1) solid var(--accent-ink); }
+textarea { width: 100%; background: var(--surface-2); color: var(--ink); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3); font: inherit; resize: vertical; }
+textarea:focus-visible { outline: var(--s-1) solid var(--accent-ink); }

@@ -34,6 +34,14 @@ export function formatMessage(account, n) {
   return [`*${sender}*`, n.body.trim(), `_${where.join(' · ')}_`].filter(Boolean).join('\n').slice(0, 4000);
 }
 
+// The ignore phrase a notification contains, if any. Case and spacing don't
+// matter: "@channel  pending REVIEW" matches "@channel Pending Review".
+const squash = (s) => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+export function ignoredBy(n, phrases) {
+  const text = squash(`${n.title}\n${n.body}`);
+  return phrases.find((p) => squash(p) && text.includes(squash(p))) || null;
+}
+
 // Slack/Discord give each notification a tag; the same message can fire twice
 // (page + service worker), and the bridge's ledger drops repeats of a key.
 export function keyFor(account, n, now = Date.now()) {
@@ -238,6 +246,8 @@ export function createForwarder({ url, token, recipient, fetchFn = fetch, log = 
       queue.push({ text, key, at: Date.now() });
       return flush();
     },
+    // Shows a caught-but-filtered message in "Recent messages" without sending it.
+    skip(text, why) { note({ text }, why); },
     stop: () => clearInterval(timer),
   };
 }

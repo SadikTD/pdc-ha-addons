@@ -9,7 +9,7 @@ import { hostname } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { SERVICES, createAccount, createForwarder, formatMessage, keyFor, chromiumMemoryMb } from './relay.mjs';
+import { SERVICES, createAccount, createForwarder, formatMessage, keyFor, ignoredBy, chromiumMemoryMb } from './relay.mjs';
 
 const DATA = process.env.DATA_DIR || '/data';
 const PORT = Number(process.env.PORT || 8099);
@@ -25,10 +25,16 @@ const accounts = (options.accounts || []).filter((a) => SERVICES[a.service] && a
 // Add-on hostnames are "<repo>-<slug>", so the bridge sits next to us as "<repo>-pdc-whatsapp".
 const bridgeUrl = () => (options.bridge_url || `http://${hostname().replace(/notify-relay$/, 'pdc-whatsapp')}:8787`).replace(/\/$/, '');
 
-// Where messages go, chosen in Settings: '' (the recipient number) or a group id.
+// Chosen in Settings. target: '' (the recipient number) or a group id.
+// ignore: phrases whose messages are not sent.
 const SETTINGS = join(DATA, 'settings.json');
-let settings = { target: '' };
+let settings = { target: '', ignore: [] };
 try { settings = { ...settings, ...JSON.parse(readFileSync(SETTINGS, 'utf8')) }; } catch {}
+function saveSettings(change) {
+  settings = { ...settings, ...change };
+  writeFileSync(`${SETTINGS}.tmp`, JSON.stringify(settings));
+  renameSync(`${SETTINGS}.tmp`, SETTINGS);
+}
 const target = () => settings.target || options.recipient || '';
 const GROUP = /^[\d-]{5,40}@g\.us$/;
 
@@ -53,8 +59,10 @@ function readBody(req, limit = 4096) {
 const runners = accounts.map((account, index) => createAccount({
   index, account, dataDir: DATA, log,
   onNotify: (acct, n) => {
-    log(`${acct.name}: notification "${n.title.slice(0, 60)}"`);
-    forwarder.send(formatMessage(acct, n), keyFor(acct, n));
+    const phrase = ignoredBy(n, settings.ignore);
+    log(`${acct.name}: notification "${n.title.slice(0, 60)}"${phrase ? ' (ignored)' : ''}`);
+    if (phrase) forwarder.skip(formatMessage(acct, n), `ignored: "${phrase}"`);
+    else forwarder.send(formatMessage(acct, n), keyFor(acct, n));
   },
   onLogin: (acct, ok) => {
     if (ok) return;
@@ -115,7 +123,17 @@ const server = createServer(async (req, res) => {
       if (m[2] === 'open') await openViewer(i); else closeViewer(i);
       return send(res, 200, { ok: true });
     }
-    if (req.method === 'GET' && pathname === '/api/settings') return send(res, 200, { target: settings.target, recipient: options.recipient || '' });
+    if (req.method === 'GET' && pathname === '/api/settings') return send(res, 200, { target: settings.target, recipient: options.recipient || '', ignore: settings.ignore });
+    if (req.method === 'POST' && pathname === '/api/ignore') {
+      let body;
+      try { body = await readBody(req, 32 * 1024); } catch { return send(res, 400, { error: 'bad request' }); }
+      if (!Array.isArray(body.ignore) || body.ignore.some((p) => typeof p !== 'string')) return send(res, 400, { error: 'bad request' });
+      const ignore = [...new Set(body.ignore.map((p) => p.trim()).filter(Boolean))];
+      if (ignore.length > 100 || ignore.some((p) => p.length > 200)) return send(res, 400, { error: 'up to 100 phrases, each up to 200 characters' });
+      saveSettings({ ignore });
+      log(`ignore list: ${ignore.length} phrase(s)`);
+      return send(res, 200, { ok: true, ignore });
+    }
     if (req.method === 'GET' && pathname === '/api/chats') {
       try { return send(res, 200, await chats()); } catch (e) { return send(res, 502, { error: e.message }); }
     }
@@ -129,9 +147,7 @@ const server = createServer(async (req, res) => {
         try { list = await chats(); } catch (e) { return send(res, 502, { error: `can't check the group: ${e.message}` }); }
         if (!list.groups.some((g) => g.id === t)) return send(res, 400, { error: 'the WhatsApp account is not in that group' });
       }
-      settings = { ...settings, target: t };
-      writeFileSync(`${SETTINGS}.tmp`, JSON.stringify(settings));
-      renameSync(`${SETTINGS}.tmp`, SETTINGS);
+      saveSettings({ target: t });
       log(`messages now go to ${t || 'the recipient number'}`);
       return send(res, 200, { ok: true, target: t });
     }

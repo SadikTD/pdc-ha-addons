@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { SERVICES, formatMessage, keyFor, createForwarder } from './relay.mjs';
+import { SERVICES, formatMessage, keyFor, createForwarder, ignoredBy } from './relay.mjs';
 
 const work = { name: 'GAMURS', service: 'slack' };
 
@@ -54,4 +54,12 @@ test('forwarder: sends, retries while the bridge is down, keeps order, drops rej
   await bad.send('x', 'k3');
   assert.equal(bad.queue.length, 0); assert.match(bad.status.lastError, /Settings/);
   f.stop(); bad.stop(); srv.close();
+});
+
+test('ignore phrases: case and spacing insensitive, title or body', () => {
+  const n = { title: 'New message in #pfsn-nfl-operations', body: 'Lance: @channel  pending REVIEW - NFL\n\nHeadline: ...' };
+  assert.equal(ignoredBy(n, ['@channel Pending Review']), '@channel Pending Review');
+  assert.equal(ignoredBy(n, ['nfl-operations']), 'nfl-operations');
+  assert.equal(ignoredBy(n, ['Pending approval', '  ']), null);
+  assert.equal(ignoredBy({ title: 'Towhid Rafid', body: 'hey' }, []), null);
 });

@@ -1,5 +1,5 @@
 name: Notify Relay
-version: "0.2.0"
+version: "0.3.0"
 slug: notify_relay
 description: Forwards Slack and Discord notifications to WhatsApp (through PDC Monitor's bridge) by keeping their web apps open, read-only, on the Pi
 url: https://github.com/SadikTD/pdc-ha-addons/tree/main/notify_relay

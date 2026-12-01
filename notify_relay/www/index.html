@@ -47,6 +47,16 @@
       <p id="settings-msg" class="muted" role="status"></p>
       <p class="muted">You can pick your own number (PDC Monitor's recipient) or any WhatsApp group that PDC Monitor's WhatsApp account is in. Added the account to a new group? Press Refresh.</p>
     </section>
+    <h2>Ignore</h2>
+    <section class="card settings">
+      <label for="ignore">Don't send messages that contain</label>
+      <textarea id="ignore" rows="6" spellcheck="false" placeholder="@channel Pending Review"></textarea>
+      <div class="row">
+        <button id="save-ignore" type="button">Save</button>
+        <span id="ignore-msg" class="muted" role="status"></span>
+      </div>
+      <p class="muted">One phrase per line. Capital letters and extra spaces don't matter. It checks the sender, the channel and the message text. Ignored messages still appear under Recent messages, marked "ignored".</p>
+    </section>
   </div>
 </main>
 <script src="app.js"></script>

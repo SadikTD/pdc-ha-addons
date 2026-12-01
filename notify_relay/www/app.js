@@ -33,7 +33,7 @@ function render(s) {
       + `<span class="chip ${cls}">${esc(text)}</span><span class="muted">Last notification ${ago(a.lastNotify)}</span>`
       + `<div><button type="button" class="${a.loggedIn ? 'ghost' : ''}" data-view="${a.index}">${a.loggedIn ? 'Open view' : 'Sign in'}</button></div></article>`;
   }).join('') : '<p class="muted">No accounts yet. Add them in the Configuration tab, e.g. name "Work", service "slack".</p>';
-  $('recent').innerHTML = s.recent.map((r) => `<li><time>${ago(r.at)}</time>${r.result === 'sent' ? '' : `<span class="bad">${esc(r.result)}</span> `}${esc(r.text)}</li>`).join('')
+  $('recent').innerHTML = s.recent.map((r) => `<li><time>${ago(r.at)}</time>${r.result === 'sent' ? '' : `<span class="${r.result.startsWith('ignored') ? 'muted' : 'bad'}">${esc(r.result)}</span> `}${esc(r.text)}</li>`).join('')
     || '<li class="muted">Nothing forwarded yet.</li>';
 }
 
@@ -115,3 +115,20 @@ $('save').addEventListener('click', async () => {
   else say(r.error || 'Saving failed', 'bad');
 });
 showTab();
+
+// Ignore list: one phrase per line.
+async function loadIgnore() {
+  const saved = await fetch('api/settings').then((r) => r.json());
+  $('ignore').value = (saved.ignore || []).join('\n');
+}
+$('save-ignore').addEventListener('click', async () => {
+  $('save-ignore').disabled = true;
+  const ignore = $('ignore').value.split('\n');
+  const res = await fetch('api/ignore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ignore }) });
+  const r = await res.json().catch(() => ({}));
+  $('save-ignore').disabled = false;
+  $('ignore-msg').className = res.ok ? 'ok' : 'bad';
+  $('ignore-msg').textContent = res.ok ? `Saved ${r.ignore.length} phrase${r.ignore.length === 1 ? '' : 's'}.` : r.error || 'Saving failed';
+  if (res.ok) $('ignore').value = r.ignore.join('\n');
+});
+loadIgnore();
