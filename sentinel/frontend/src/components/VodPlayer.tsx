@@ -146,7 +146,10 @@ export const VodPlayer = forwardRef<VodHandle, Props>(function VodPlayer({ camer
         autoStartLoad: false,
         startFragPrefetch: true,
         testBandwidth: false,
-        maxBufferLength: 20,
+        // Recordings sit on a memory card that freezes for 10-60 s now and then; two
+        // minutes loaded ahead (~15 MB, a second or two on the LAN) plays straight through.
+        maxBufferLength: 120,
+        maxMaxBufferLength: 120,
         backBufferLength: 30,
         enableWorker: true,
       });
@@ -235,7 +238,9 @@ export const VodPlayer = forwardRef<VodHandle, Props>(function VodPlayer({ camer
   };
 
   // Waiting for data for long with nothing arriving: the load is stuck somewhere (a
-  // dropped connection that never errors). Start over from the same moment.
+  // dropped connection that never errors). Start over from the same moment. Not sooner:
+  // a slow answer is usually the recordings card freezing, and starting over only asks
+  // the frozen card again and throws away what was loaded.
   const watchStall = () => {
     window.clearTimeout(stallTimer.current);
     const v = video.current;
@@ -248,7 +253,7 @@ export const VodPlayer = forwardRef<VodHandle, Props>(function VodPlayer({ camer
       hls.current?.destroy();
       hls.current = null;
       restart(posToTime(w.frags, pos), 0);
-    }, 12_000);
+    }, 60_000);
   };
 
   // Seek requests: stay in the loaded window when possible.
@@ -327,7 +332,7 @@ export const VodPlayer = forwardRef<VodHandle, Props>(function VodPlayer({ camer
       {loading && !codec && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <Loader2 className="size-8 animate-spin text-white/70" />
-          {trouble && <span className="absolute bottom-4 rounded-full bg-black/60 px-3 py-1 text-xs text-white/70">Connection trouble — retrying…</span>}
+          {trouble && <span className="absolute bottom-4 rounded-full bg-black/60 px-3 py-1 text-xs text-white/70">Connection trouble, retrying…</span>}
         </div>
       )}
     </div>
