@@ -38,7 +38,7 @@ function saveSettings(change) {
 const target = () => settings.target || options.recipient || '';
 const GROUP = /^[\d-]{5,40}@g\.us$/;
 
-const forwarder = createForwarder({ url: bridgeUrl, token: options.bridge_token || '', recipient: target, log });
+const forwarder = createForwarder({ url: bridgeUrl, token: options.bridge_token || '', recipient: target, log, stateFile: join(DATA, 'messages.json') });
 
 // The chats the bridge allows: its recipient number and the groups its account is in.
 async function chats() {

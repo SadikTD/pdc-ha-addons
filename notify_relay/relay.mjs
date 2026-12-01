@@ -5,7 +5,7 @@
 // through the login view.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 
@@ -202,11 +202,22 @@ export function chromiumMemoryMb() {
 // queue while the bridge or WhatsApp is down and are retried for a day; the
 // bridge's ledger makes a retry of an already-sent key a no-op. `recipient`
 // is a number, a group id (…@g.us), or a function returning one.
-export function createForwarder({ url, token, recipient, fetchFn = fetch, log = () => {}, retryMs = 20000 }) {
-  const queue = [], recent = [];
-  const status = { lastError: null, lastSent: null };
+// With `stateFile`, recent messages and unsent ones survive restarts/updates.
+export function createForwarder({ url, token, recipient, fetchFn = fetch, log = () => {}, retryMs = 20000, stateFile = null }) {
+  let saved = {};
+  if (stateFile) { try { saved = JSON.parse(readFileSync(stateFile, 'utf8')); } catch {} }
+  const queue = Array.isArray(saved.queue) ? saved.queue : [];
+  const recent = Array.isArray(saved.recent) ? saved.recent : [];
+  const status = { lastError: null, lastSent: saved.lastSent || null };
   let busy = false;
-  const note = (item, result) => { recent.unshift({ at: Date.now(), text: item.text, result }); recent.length = Math.min(recent.length, 50); };
+  const save = () => {
+    if (!stateFile) return;
+    try {
+      writeFileSync(`${stateFile}.tmp`, JSON.stringify({ queue, recent, lastSent: status.lastSent }));
+      renameSync(`${stateFile}.tmp`, stateFile);
+    } catch (e) { log(`couldn't save messages: ${e.message}`); }
+  };
+  const note = (item, result) => { recent.unshift({ at: Date.now(), text: item.text, result }); recent.length = Math.min(recent.length, 50); save(); };
 
   async function flush() {
     if (busy) return;
@@ -224,7 +235,7 @@ export function createForwarder({ url, token, recipient, fetchFn = fetch, log = 
           });
           code = res.status;
         } catch (e) { status.lastError = `bridge unreachable: ${e.message}`; }
-        if (code === 200 || code === 409) { queue.shift(); note(item, 'sent'); status.lastSent = Date.now(); status.lastError = null; continue; }
+        if (code === 200 || code === 409) { queue.shift(); status.lastSent = Date.now(); status.lastError = null; note(item, 'sent'); continue; }
         if ([400, 401, 403, 404, 413].includes(code)) {
           queue.shift(); note(item, `rejected (${code})`);
           status.lastError = { 401: 'bridge token is wrong', 403: 'the chosen chat is not allowed: pick it again in Settings' }[code] || `bridge rejected the message (${code})`;
@@ -238,12 +249,14 @@ export function createForwarder({ url, token, recipient, fetchFn = fetch, log = 
   }
   const timer = setInterval(() => { if (queue.length) flush(); }, retryMs);
   timer.unref?.();
+  if (queue.length) setTimeout(flush, 0); // left over from before a restart
 
   return {
     status, recent, queue,
     send(text, key) {
       if (queue.some((q) => q.key === key)) return Promise.resolve();
       queue.push({ text, key, at: Date.now() });
+      save();
       return flush();
     },
     // Shows a caught-but-filtered message in "Recent messages" without sending it.

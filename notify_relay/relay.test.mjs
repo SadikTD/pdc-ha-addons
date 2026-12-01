@@ -63,3 +63,20 @@ test('ignore phrases: case and spacing insensitive, title or body', () => {
   assert.equal(ignoredBy(n, ['Pending approval', '  ']), null);
   assert.equal(ignoredBy({ title: 'Towhid Rafid', body: 'hey' }, []), null);
 });
+
+test('forwarder keeps recent and unsent messages across a restart', async () => {
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const stateFile = join(mkdtempSync(join(tmpdir(), 'nr-')), 'messages.json');
+  let up = false; const got = [];
+  const fetchFn = async (_u, o) => { if (!up) return { status: 503 }; got.push(JSON.parse(o.body).text); return { status: 200 }; };
+  const a = createForwarder({ url: () => 'x', token: 't', recipient: '+1', fetchFn, stateFile, retryMs: 1e6 });
+  a.skip('filtered', 'ignored: "x"'); await a.send('waiting', 'k1'); a.stop();
+  up = true;
+  const b = createForwarder({ url: () => 'x', token: 't', recipient: '+1', fetchFn, stateFile, retryMs: 1e6 });
+  assert.equal(b.recent[0].text, 'filtered');
+  await new Promise((r) => setTimeout(r, 20)); // leftover queue is sent on start
+  assert.deepEqual(got, ['waiting']); assert.equal(b.queue.length, 0); assert.equal(b.recent[0].result, 'sent'); assert.ok(b.status.lastSent);
+  b.stop();
+  const c = createForwarder({ url: () => 'x', token: 't', recipient: '+1', fetchFn, stateFile, retryMs: 1e6 });
+  assert.deepEqual(c.recent.map((r) => r.text), ['waiting', 'filtered']); assert.ok(c.status.lastSent); c.stop();
+});
