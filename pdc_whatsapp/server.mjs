@@ -2,7 +2,7 @@
 // the Home Assistant sidebar dashboard in ui.mjs.
 import http from 'node:http';
 import { rm, mkdir, readFile } from 'node:fs/promises';
-import makeWASocket, { DisconnectReason, Browsers, fetchLatestBaileysVersion } from 'baileys';
+import makeWASocket, { DisconnectReason, Browsers, fetchLatestBaileysVersion, fetchLatestWaWebVersion } from 'baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { DATA, loadOptions, createLedger, createHandler, createEventLog, createUpstreamWatchdog, createOutboxPoller, createDelivery, remoteApi, alertTarget, log } from './bridge.mjs';
@@ -99,7 +99,11 @@ export function startWhatsApp(options, events) {
     // and WhatsApp stopped accepting codes for the number.
     paired = Boolean(state.creds.account);
     if (!paired && !linkMode) { log('WhatsApp is not linked. Open PDC Monitor > Settings to link it.'); return; }
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({}));
+    // WhatsApp closes the socket with 405 when the announced web version is
+    // too old. Baileys' GitHub copy lagged web.whatsapp.com on 2026-12-01, so
+    // ask WhatsApp itself first.
+    const web = await fetchLatestWaWebVersion().catch(() => ({}));
+    const { version } = web.isLatest ? web : await fetchLatestBaileysVersion().catch(() => ({}));
     const current = sock = makeWASocket({
       auth: state, logger, browser: Browsers.macOS('Chrome'), // WhatsApp rejects phone-number pairing for unknown client names
       markOnlineOnConnect: false, syncFullHistory: false, shouldSyncHistoryMessage: () => false,
