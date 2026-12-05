@@ -16,8 +16,14 @@ export const SERVICES = {
 
 export const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'account';
 
+// One coloured dot per account, so a lone message from another account stands
+// out in a flood (WhatsApp has no colours). Chosen in Settings; until then,
+// by the account's place in the list.
+export const BADGES = { '🟢': 'Green', '🔵': 'Blue', '🟠': 'Orange', '🟣': 'Purple', '🔴': 'Red', '🟡': 'Yellow', '🟤': 'Brown', '⚫': 'Black', '⚪': 'White' };
+export const badgeFor = (account, index, chosen = {}) => (BADGES[chosen[account.name]] ? chosen[account.name] : Object.keys(BADGES)[index % 8]);
+
 // WhatsApp layout:
-//   *Towhid Rafid*
+//   🟢 *Towhid Rafid*
 //   hey
 //   _Slack · Sadik GAMURS_
 // The account name is left out when it just repeats the service ("Discord").
@@ -31,7 +37,8 @@ export function formatMessage(account, n) {
   if (account.name.toLowerCase() !== label.toLowerCase()) where.push(account.name);
   const m = account.service === 'discord' && /^(.+?) \((#.+), (.+)\)$/.exec(sender);
   if (m) { sender = m[1]; where.push(m[2], m[3]); }
-  return [`*${sender}*`, n.body.trim(), `_${where.join(' · ')}_`].filter(Boolean).join('\n').slice(0, 4000);
+  const badge = account.badge ? `${account.badge} ` : '';
+  return [`${badge}*${sender}*`, n.body.trim(), `_${where.join(' · ')}_`].filter(Boolean).join('\n').slice(0, 4000);
 }
 
 // The ignore phrase a notification contains, if any. Case and spacing don't

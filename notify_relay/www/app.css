@@ -48,3 +48,6 @@ select { flex: 1; min-width: var(--card-min); background: var(--surface-2); colo
 select:focus-visible { outline: var(--s-1) solid var(--accent-ink); }
 textarea { width: 100%; background: var(--surface-2); color: var(--ink); border: var(--line) solid var(--hair); border-radius: var(--r-md); padding: var(--s-3); font: inherit; resize: vertical; }
 textarea:focus-visible { outline: var(--s-1) solid var(--accent-ink); }
+.badges { display: grid; grid-template-columns: max-content minmax(0, 16rem); gap: var(--s-3) var(--s-4); align-items: center; }
+.badges label { font-weight: 400; }
+.badges select { min-width: 0; }

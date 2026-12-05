@@ -9,7 +9,7 @@ import { hostname } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { SERVICES, createAccount, createForwarder, formatMessage, keyFor, ignoredBy, chromiumMemoryMb } from './relay.mjs';
+import { SERVICES, BADGES, badgeFor, createAccount, createForwarder, formatMessage, keyFor, ignoredBy, chromiumMemoryMb } from './relay.mjs';
 
 const DATA = process.env.DATA_DIR || '/data';
 const PORT = Number(process.env.PORT || 8099);
@@ -27,8 +27,9 @@ const bridgeUrl = () => (options.bridge_url || `http://${hostname().replace(/not
 
 // Chosen in Settings. target: '' (the recipient number) or a group id.
 // ignore: phrases whose messages are not sent.
+// badges: account name -> colour dot.
 const SETTINGS = join(DATA, 'settings.json');
-let settings = { target: '', ignore: [] };
+let settings = { target: '', ignore: [], badges: {} };
 try { settings = { ...settings, ...JSON.parse(readFileSync(SETTINGS, 'utf8')) }; } catch {}
 function saveSettings(change) {
   settings = { ...settings, ...change };
@@ -58,7 +59,8 @@ function readBody(req, limit = 4096) {
 
 const runners = accounts.map((account, index) => createAccount({
   index, account, dataDir: DATA, log,
-  onNotify: (acct, n) => {
+  onNotify: (account, n) => {
+    const acct = { ...account, badge: badgeFor(account, index, settings.badges) };
     const phrase = ignoredBy(n, settings.ignore);
     log(`${acct.name}: notification "${n.title.slice(0, 60)}"${phrase ? ' (ignored)' : ''}`);
     if (phrase) forwarder.skip(formatMessage(acct, n), `ignored: "${phrase}"`);
@@ -123,7 +125,8 @@ const server = createServer(async (req, res) => {
       if (m[2] === 'open') await openViewer(i); else closeViewer(i);
       return send(res, 200, { ok: true });
     }
-    if (req.method === 'GET' && pathname === '/api/settings') return send(res, 200, { target: settings.target, recipient: options.recipient || '', ignore: settings.ignore });
+    if (req.method === 'GET' && pathname === '/api/settings') return send(res, 200, { target: settings.target, recipient: options.recipient || '', ignore: settings.ignore,
+      badges: accounts.map((a, i) => ({ name: a.name, service: a.service, badge: badgeFor(a, i, settings.badges) })), colours: BADGES });
     if (req.method === 'POST' && pathname === '/api/ignore') {
       let body;
       try { body = await readBody(req, 32 * 1024); } catch { return send(res, 400, { error: 'bad request' }); }
@@ -133,6 +136,15 @@ const server = createServer(async (req, res) => {
       saveSettings({ ignore });
       log(`ignore list: ${ignore.length} phrase(s)`);
       return send(res, 200, { ok: true, ignore });
+    }
+    if (req.method === 'POST' && pathname === '/api/badges') {
+      let body;
+      try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad request' }); }
+      const b = body.badges;
+      if (!b || typeof b !== 'object' || Object.entries(b).some(([k, v]) => !accounts.some((a) => a.name === k) || !BADGES[v])) return send(res, 400, { error: 'bad request' });
+      saveSettings({ badges: { ...b } });
+      log('account colours saved');
+      return send(res, 200, { ok: true });
     }
     if (req.method === 'GET' && pathname === '/api/chats') {
       try { return send(res, 200, await chats()); } catch (e) { return send(res, 502, { error: e.message }); }

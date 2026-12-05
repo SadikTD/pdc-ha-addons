@@ -132,3 +132,21 @@ $('save-ignore').addEventListener('click', async () => {
   if (res.ok) $('ignore').value = r.ignore.join('\n');
 });
 loadIgnore();
+
+// Account colours: one dot per account, shown at the start of its messages.
+async function loadBadges() {
+  const saved = await fetch('api/settings').then((r) => r.json());
+  const opts = Object.entries(saved.colours || {}).map(([dot, name]) => `<option value="${dot}">${dot} ${name}</option>`).join('');
+  $('badges').innerHTML = saved.badges.length ? saved.badges.map((a, i) => `<label for="badge-${i}">${esc(a.name)} <span class="muted">${SERVICE[a.service]}</span></label>`
+    + `<select id="badge-${i}" data-name="${esc(a.name)}">${opts}</select>`).join('') : '<p class="muted">No accounts yet.</p>';
+  saved.badges.forEach((a, i) => { $(`badge-${i}`).value = a.badge; });
+}
+$('save-badges').addEventListener('click', async () => {
+  $('save-badges').disabled = true;
+  const badges = Object.fromEntries([...$('badges').querySelectorAll('select')].map((s) => [s.dataset.name, s.value]));
+  const res = await fetch('api/badges', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ badges }) });
+  $('save-badges').disabled = false;
+  $('badges-msg').className = res.ok ? 'ok' : 'bad';
+  $('badges-msg').textContent = res.ok ? 'Saved. New messages use these colours.' : 'Saving failed';
+});
+loadBadges();

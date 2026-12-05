@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { SERVICES, formatMessage, keyFor, createForwarder, ignoredBy } from './relay.mjs';
+import { SERVICES, badgeFor, formatMessage, keyFor, createForwarder, ignoredBy } from './relay.mjs';
 
 const work = { name: 'GAMURS', service: 'slack' };
 
@@ -13,6 +13,11 @@ test('message layout: sender, text, where it came from', () => {
   // real Discord server title from the Pi's log, with its invisible marks
   assert.equal(formatMessage({ name: 'Discord', service: 'discord' }, { title: '⁨Raunak⁩ (⁨#announcements⁩, ⁨Community | Hub⁩)', body: 'new event' }),
     '*Raunak*\nnew event\n_Discord · #announcements · Community | Hub_');
+  assert.equal(formatMessage({ ...work, badge: '🟣' }, { title: 'Sayed', body: 'yo' }), '🟣 *Sayed*\nyo\n_Slack · GAMURS_');
+  // chosen colour wins; unknown or unset falls back to list order
+  assert.equal(badgeFor(work, 1, { GAMURS: '🔴' }), '🔴');
+  assert.equal(badgeFor(work, 1, { GAMURS: 'x' }), '🔵');
+  assert.equal(badgeFor(work, 9), '🔵');
 });
 
 test('same tag gives the same key, valid for the bridge', () => {
