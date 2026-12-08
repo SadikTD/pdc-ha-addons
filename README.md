@@ -31,8 +31,8 @@ Checks every pitch and every published article on the Gamurs board (WGTC, TMS, O
 
 - Pitches: a WhatsApp message if a card has no sources 3 minutes after it was made; once sources are on the card, headline rules, post date, freshness and an AI review against the pitching and headline guides.
 - Articles: waits for scheduled posts to go live, then checks shape, length, paragraphs, H2s, style, interlinks, the embed (and cursing in it), the featured image (missing, size, Imager, title, credit, what's in the picture), SEO title, meta description, tags and categories, plus an AI review of tone, value and hedging.
-- Gemini 3.5 Flash-Lite first, MiMo V2.6 Flash as backup; AI findings are kept only if their evidence is really in the article.
-- Sidebar dashboard: a "Needs you" desk, every check with each issue next to the guide's own words, writers' most common issues, the guides themselves, messages, activity and settings.
+- Cloudflare Workers AI first (free, several accounts rotate when one's daily neurons run out), then Gemini, then MiMo; AI findings are kept only if their evidence is really in the article, and each issue comes with a suggested fix written out in full.
+- Sidebar dashboard: a "Needs you" desk, every check with each issue next to the guide's own words and marked in the article text, "Not an issue" per issue, what a recheck fixed, writers' most common issues with a ready-to-send feedback message, keyboard shortcuts, the guides themselves, messages, activity and settings. Optional daily WhatsApp digest.
 
 See [editorial_monitor/DOCS.md](editorial_monitor/DOCS.md). Tests: `cd editorial_monitor && npm test`.
 

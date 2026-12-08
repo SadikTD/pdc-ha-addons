@@ -20,6 +20,7 @@ export function checkMessage(card, check, findings, extra = {}) {
     lines.push(`${i + 1}. *${SEV[f.severity]}: ${label(f.rule)}*${f.by === 'ai' ? ' (AI)' : ''}`);
     if (f.evidence) lines.push(`Found: ${clip(f.evidence, 220)}`);
     if (f.note) lines.push(f.note);
+    if (f.fix) lines.push(`Fix: ${clip(f.fix, 300)}`);
     if (r) lines.push(`_${guideTitle(r.guide)}: "${clip(r.quote, 200)}"_`);
     lines.push('');
   });
@@ -27,6 +28,19 @@ export function checkMessage(card, check, findings, extra = {}) {
   lines.push(`Card: ${card.url}`);
   if (extra.link) lines.push(`Article: ${extra.link}`);
   else if (card.edit_url) lines.push(`Edit link: ${card.edit_url}`);
+  return clip(lines.join('\n'), 4000);
+}
+
+// The daily digest: the last 24 hours in one message.
+const pl = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+export function digestMessage(d) {
+  const lines = ['*Editorial Monitor: the last 24 hours*', `${d.total} checked (${pl(d.pitches, 'pitch', 'pitches')}, ${pl(d.articles, 'article', 'articles')}): ${d.problem} with problems, ${d.check} to check, ${d.clear} clear.`];
+  const sites = Object.entries(d.sites);
+  if (sites.length) lines.push('', ...sites.map(([id, x]) => `${siteById(id)?.label || id}: ${pl(x.pitch, 'pitch', 'pitches')}, ${pl(x.article, 'article', 'articles')}, ${x.problem} with problems`));
+  if (d.topRules.length) lines.push('', '*Most common issues*', ...d.topRules.map(([r, n], i) => `${i + 1}. ${label(r)} (${n})`));
+  if (d.topWriters.length) lines.push('', '*Most problems*', ...d.topWriters.map(([w, n]) => `${w}: ${n}`));
+  lines.push('', d.open ? `${d.open} still need you on the Desk.` : 'Nothing is waiting on the Desk.');
+  if (d.cloudflare?.length) lines.push(`Cloudflare AI today: ${d.cloudflare.map(k => `key ${k.i + 1} ${k.neurons.toLocaleString('en-US')}/${k.limit.toLocaleString('en-US')}`).join(', ')} neurons (estimate).`);
   return clip(lines.join('\n'), 4000);
 }
 

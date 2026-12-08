@@ -32,6 +32,10 @@ const ICONS = {
   trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
 };
+ICONS.keyboard = '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>';
+ICONS.eyeOff = '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M2 2l20 20"/>';
+ICONS.wand = '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3M5 6v4M19 14v4M10 2v2M7 8H3M21 16h-4M11 3H9"/>';
+ICONS.locate = '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/>';
 const icon = (name, label) => `<svg class="icon" viewBox="0 0 24 24"${label ? ` role="img" aria-label="${esc(label)}"` : ' aria-hidden="true"'}>${ICONS[name]}</svg>`;
 
 const NAV = [
@@ -73,7 +77,21 @@ const initials = n => String(n || '?').split(/[\s,]+/).filter(Boolean).slice(0, 
 const who = n => `<span class="who"><span class="avatar" aria-hidden="true">${esc(initials(n))}</span>${esc(n || 'Unknown writer')}</span>`;
 const ruleTitle = id => RULES[id]?.title || id;
 const sevTag = v => (v ? `<span class="tag ${v}">${VERDICT[v]}</span>` : '');
-const counts = fs => { const p = fs.filter(f => f.severity === 'problem').length; return { p, c: fs.length - p }; };
+// Findings the editor hid ("Not an issue") don't count anywhere.
+const vis = fs => (fs || []).filter(f => !f.hidden);
+const counts = fs => { const v = vis(fs), p = v.filter(f => f.severity === 'problem').length; return { p, c: v.length - p }; };
+// The same key the server uses to tell findings apart between a check and its recheck.
+const normText = t => String(t ?? '').toLowerCase().replace(/[‘’`´]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9'"]+/g, ' ').trim();
+const fKey = f => `${f.rule}|${normText(String(f.evidence || '').replace(/^"|"$/g, ''))}`;
+// Clipboard: the async API needs a secure page; Home Assistant on plain http falls back to a hidden textarea.
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = Object.assign(document.createElement('textarea'), { value: text });
+  ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.append(ta); ta.select();
+  const ok = document.execCommand('copy'); ta.remove();
+  if (!ok) throw new Error('Couldn\'t copy. Select the text and copy it by hand.');
+}
 const countText = fs => { const { p, c } = counts(fs); return [p && `${p} problem${p > 1 ? 's' : ''}`, c && `${c} to check`].filter(Boolean).join(', ') || 'No issues'; };
 const say = t => { $('#live').textContent = t; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -91,13 +109,13 @@ function renderShell() {
   const s = ui.state;
   const rows = s ? statusRows(s) : [];
   $('#side-foot').innerHTML = `${rows.length ? `<div class="status-card" aria-label="System status">${rows.map(([c, t, w]) => `<div class="status-row"><span class="dot ${c}" aria-hidden="true"></span><span>${esc(t)}</span>${w ? `<span class="when">${esc(w)}</span>` : ''}</div>`).join('')}</div>` : ''}
-    <button type="button" class="btn ghost" id="theme">${icon(isDark() ? 'sun' : 'moon')}${isDark() ? 'Light theme' : 'Dark theme'}</button>`;
+    <div class="btn-row"><button type="button" class="btn ghost" id="theme">${icon(isDark() ? 'sun' : 'moon')}${isDark() ? 'Light theme' : 'Dark theme'}</button><button type="button" class="btn ghost" id="show-keys" aria-keyshortcuts="Shift+Slash">${icon('keyboard')}Shortcuts</button></div>`;
 }
 function statusRows(s) {
   const h = s.health, sites = s.sites.filter(x => x.enabled), bad = sites.filter(x => h.board[x.id]?.ok === false);
   return [
     !s.setup.board ? ['off', 'Board not connected'] : bad.length ? ['bad', `Board: ${bad.map(x => x.label).join(', ')} down`] : ['ok', 'Board', ago(h.lastTick)],
-    !s.setup.ai ? ['off', 'AI not set up'] : h.ai.ok === false ? ['bad', 'AI unavailable'] : ['ok', h.ai.engine ? h.ai.engine.replace(/ \(.*/, '') : 'AI ready'],
+    !s.setup.ai ? ['off', 'AI not set up'] : h.ai.ok === false ? ['bad', 'AI unavailable'] : ['ok', h.ai.engine ? `AI: ${h.ai.engine.replace(/ \(.*/, '')}` : 'AI ready', h.ai.error ? 'fallback' : ''],
     !s.setup.whatsapp ? ['off', 'WhatsApp not set up'] : !s.setup.sendWhatsApp ? ['off', 'WhatsApp paused'] : h.whatsapp.ok === false ? ['bad', 'WhatsApp failing'] : ['ok', 'WhatsApp'],
   ];
 }
@@ -141,7 +159,7 @@ window.addEventListener('hashchange', render);
 
 // ---------- desk ----------
 function issueLine(c) {
-  const f = c.findings.find(x => x.severity === 'problem') || c.findings[0];
+  const f = vis(c.findings).find(x => x.severity === 'problem') || vis(c.findings)[0];
   if (!f) return '';
   const text = f.evidence && f.evidence.length <= 160 ? f.evidence : f.note || f.evidence;
   return `<span class="row-issue"><b>${esc(ruleTitle(f.rule))}:</b> ${esc(text)}</span>`;
@@ -157,7 +175,7 @@ const rowHtml = c => `<li><button class="row" type="button" data-open="${c.id}">
   <span class="row-main"><span class="row-title">${esc(c.card.title)}</span>
     <span class="row-meta">${site(c.card.site)}<span>${KIND[c.kind]}</span>${who(c.card.writer)}</span>
     ${issueLine(c)}</span>
-  <span class="row-side"><span class="num">${ago(c.finishedAt)}</span>${c.findings.length ? `<span>${counts(c.findings).p ? `<span class="tag problem num" aria-label="${counts(c.findings).p} problems">${counts(c.findings).p}</span> ` : ''}${counts(c.findings).c ? `<span class="tag check num" aria-label="${counts(c.findings).c} to check">${counts(c.findings).c}</span>` : ''}</span>` : ''}</span></button></li>`;
+  <span class="row-side"><span class="num">${ago(c.finishedAt)}</span>${vis(c.findings).length ? `<span>${counts(c.findings).p ? `<span class="tag problem num" aria-label="${counts(c.findings).p} problems">${counts(c.findings).p}</span> ` : ''}${counts(c.findings).c ? `<span class="tag check num" aria-label="${counts(c.findings).c} to check">${counts(c.findings).c}</span>` : ''}</span>` : ''}</span></button></li>`;
 
 function ring(c, minutes) {
   const total = minutes * 60000, deadline = c.card.created + total, left = deadline - Date.now();
@@ -236,10 +254,12 @@ async function pageWriters() {
   await loadRules();
   if (!ui.state) ui.state = await api('/api/state');
   const { writers } = await api('/api/writers');
-  return `<header class="head"><div><h1>Writers</h1><p>The last 30 days. A note on one article is a note for all of them, so each writer's most common issues are worth passing on.</p></div></header>
-  ${writers.length ? `<div class="card table-card"><table class="t"><caption class="sr-only">Writers and their most common issues</caption><thead><tr><th scope="col">Writer</th><th scope="col">Checks</th><th scope="col">Problems</th><th scope="col" class="hide-sm">Clear</th><th scope="col">Most common issues</th></tr></thead>
+  ui.writers = writers;
+  return `<header class="head"><div><h1>Writers</h1><p>The last 30 days. A note on one article is a note for all of them, so each writer's most common issues are worth passing on. Copy feedback writes the message for you, with a real example and its fix.</p></div></header>
+  ${writers.length ? `<div class="card table-card"><table class="t"><caption class="sr-only">Writers and their most common issues</caption><thead><tr><th scope="col">Writer</th><th scope="col">Checks</th><th scope="col">Problems</th><th scope="col" class="hide-sm">Clear</th><th scope="col">Most common issues</th><th scope="col"><span class="sr-only">Feedback</span></th></tr></thead>
   <tbody>${writers.map(w => `<tr data-writer="${esc(w.writer)}" tabindex="0"><td class="title-cell">${who(w.writer)}<div class="mini-meta">${w.sites.map(site).join('')}</div></td><td class="num">${w.checks}</td><td class="num">${w.problems}</td><td class="num hide-sm">${w.clear}</td>
-  <td><div class="btn-row">${w.top.map(([r, n]) => `<span class="tag neutral">${esc(ruleTitle(r))} <span class="num muted">${n}</span></span>`).join('') || '<span class="muted">None</span>'}</div></td></tr>`).join('')}</tbody></table></div>`
+  <td><div class="btn-row">${w.top.map(([r, n]) => `<span class="tag neutral">${esc(ruleTitle(r))} <span class="num muted">${n}</span></span>`).join('') || '<span class="muted">None</span>'}</div></td>
+  <td>${w.top.length ? `<button type="button" class="btn sm" data-feedback="${esc(w.writer)}">${icon('copy')}<span>Copy feedback</span></button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
     : '<div class="card empty-state"><h3>No checks yet</h3><p>Writers appear here after their first pitch or article is checked.</p></div>'}`;
 }
 
@@ -278,9 +298,12 @@ async function pageActivity() {
 
 // ---------- settings ----------
 let draft = null;
+const KEY_LISTS = ['cloudflareKeys', 'geminiKeys', 'mimoKeys'];
 async function pageSettings() {
-  const { settings: s, sites } = await api('/api/settings');
-  draft = { switches: {}, sites: {}, keys: { geminiKeys: { keep: s.geminiKeys.map(k => k.i), add: [] }, mimoKeys: { keep: s.mimoKeys.map(k => k.i), add: [] } } };
+  const { settings: s, sites, timezone } = await api('/api/settings');
+  // Cloudflare's own model list (cached on the add-on for 6 hours), for the model pickers.
+  ui.cfModels = s.cloudflareKeys.length ? await api('/api/cloudflare/models').catch(e => ({ models: [], error: e.message })) : { models: [], error: 'Add a Cloudflare key and save to choose from Cloudflare\'s models.' };
+  draft = { switches: {}, sites: {}, keys: Object.fromEntries(KEY_LISTS.map(k => [k, { keep: s[k].map(x => x.i), add: [] }])), ignores: s.ignores.map(x => ({ ...x })), ignoresChanged: false };
   ui.settings = s;
   const text = (k, label, hint, type = 'text', ph = '') => `<div class="field"><label for="f-${k}">${label}</label><input class="input" id="f-${k}" data-k="${k}" type="${type}" value="${type === 'password' ? '' : esc(s[k])}" placeholder="${esc(type === 'password' ? (s[k] ? `Saved, ends ${s[k].replace('set, ends ', '')}. Type to replace.` : 'Not set') : ph)}" autocomplete="off" spellcheck="false">${hint ? `<span class="hint">${hint}</span>` : ''}<span class="err" data-err="${k}"></span></div>`;
   const num = (k, label, hint, min, max) => `<div class="field"><label for="f-${k}">${label}</label><input class="input num" id="f-${k}" data-k="${k}" data-num type="number" min="${min}" max="${max}" step="1" value="${esc(s[k])}">${hint ? `<span class="hint">${hint}</span>` : ''}<span class="err" data-err="${k}"></span></div>`;
@@ -288,9 +311,13 @@ async function pageSettings() {
   const section = (id, title, sub, body) => `<section class="card section" id="sec-${id}" aria-labelledby="h-${id}"><div class="card-head"><h2 id="h-${id}">${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="fields">${body}</div></section>`;
   const sections = [
     ['board', 'Gamurs board', 'Where the cards come from.', `<div class="grid2">${text('boardUrl', 'Board address', '', 'url', 'https://writer-board.gamurs.group')}${text('boardToken', 'Feed token', 'The PDC Monitor feed token from the board\'s Admin page.', 'password')}</div>`],
-    ['ai', 'AI keys', 'Keys are tried in order. A rate-limited key rests for 2 minutes and a refused key for 30 while the next one takes over. MiMo is used when every Gemini key fails.',
-      `${keyList('geminiKeys', 'Gemini keys', s.geminiKeys)}<hr class="divider">${keyList('mimoKeys', 'MiMo keys', s.mimoKeys)}<hr class="divider">
-       <div class="grid2">${text('geminiModel', 'Gemini model', 'Used for the full review of each pitch and article.')}${text('factModel', 'Headline fact-check model', 'Checks each headline claim against its source. Its findings are always marked To check.')}${text('mimoModel', 'MiMo model', 'Used when every Gemini key fails.')}</div>
+    ['ai', 'AI keys', 'Cloudflare first, then Gemini, then MiMo; within each, keys are tried in order. A Cloudflare account whose free 10,000 neurons are used up rests until 00:00 UTC, a rate-limited key rests for 2 minutes and a refused key for 30, while the next one takes over.',
+      `${keyList('cloudflareKeys', 'Cloudflare Workers AI keys', s.cloudflareKeys)}
+       <div class="models-head"><span class="hint">${ui.cfModels.models.length ? `${plural(ui.cfModels.models.length, 'text model')} from Cloudflare${ui.cfModels.at ? `, listed ${ago(ui.cfModels.at)}` : ''}. Costs are estimates for one article check.` : esc(ui.cfModels.error || 'Cloudflare\'s model list couldn\'t be read.')}</span>${s.cloudflareKeys.length ? `<button type="button" class="btn ghost sm" id="refresh-models">${icon('refresh')}Refresh list</button>` : ''}</div>
+       ${ui.cfModels.models.length ? `${modelPicker('cloudflareModel', 'Cloudflare model', 'Full review of each pitch and article.', s.cloudflareModel)}${modelPicker('cloudflareFactModel', 'Cloudflare fact-check model', 'Checks each headline claim against its source. A stronger model is worth it here.', s.cloudflareFactModel)}`
+    : `<div class="grid2">${text('cloudflareModel', 'Cloudflare model', 'Full review of each pitch and article.')}${text('cloudflareFactModel', 'Cloudflare fact-check model', 'Checks each headline claim against its source.')}</div>`}<hr class="divider">
+       ${keyList('geminiKeys', 'Gemini keys', s.geminiKeys)}<hr class="divider">${keyList('mimoKeys', 'MiMo keys', s.mimoKeys)}<hr class="divider">
+       <div class="grid2">${text('geminiModel', 'Gemini model', 'Used when every Cloudflare key fails.')}${text('factModel', 'Gemini fact-check model', 'Headline fact check when Cloudflare can\'t. Its findings are always marked To check.')}${text('mimoModel', 'MiMo model', 'Used when every Cloudflare and Gemini key fails.')}</div>
        <div class="btn-row"><button type="button" class="btn" id="test-ai">${icon('refresh')}Test every key</button><span class="status-line" id="ai-status" role="status"></span></div>`],
     ['whatsapp', 'WhatsApp', 'Sent through the PDC WhatsApp Bridge.', `<div class="grid2">${text('bridgeToken', 'Bridge token', 'The bridge\'s api_token.', 'password')}${text('whatsappTo', 'Your number', 'The bridge\'s recipient, for example +8801XXXXXXXXX.', 'tel', '+8801XXXXXXXXX')}</div>${text('bridgeUrl', 'Bridge address (optional)', 'Leave empty and the PDC bridge add-on is found automatically.', 'url', 'http://...:8787')}
        ${sw('sendWhatsApp', 'Send WhatsApp messages', 'When off, checks still run and appear here, but nothing is sent.')}
@@ -298,7 +325,10 @@ async function pageSettings() {
     ['alerts', 'Alerts', 'What reaches your phone.', `${sw('alertProblems', 'Problems', 'Clear rule breaks.')}${sw('alertChecks', 'Things to check', 'Likely issues that need your eye.')}${sw('alertHealth', 'Monitor health', 'When a site\'s board can\'t be read for 10 minutes.')}<div class="grid2">${num('sourcesMinutes', 'No-sources alert after (minutes)', 'Measured from when the card was made.', 1, 120)}</div>`],
     ['sites', 'Sites', 'Which sites are watched and what their primary category should be.', sites.map(x => `<div class="grid2"><div class="switch-row"><span class="text"><span class="label" id="l-site-${x.id}">${esc(x.name)}</span><span class="hint">${site(x.id)} ${plural(x.interlinks, 'interlink')} needed</span></span><button type="button" class="switch" role="switch" aria-checked="${s.sites[x.id]?.enabled !== false}" aria-labelledby="l-site-${x.id}" data-site-sw="${x.id}"></button></div>
       <div class="field"><label for="f-pc-${x.id}">Primary category</label><input class="input" id="f-pc-${x.id}" data-pc="${x.id}" value="${esc(s.sites[x.id]?.primaryCategory ?? '')}"><span class="err" data-err="sites.${x.id}"></span></div></div>`).join('<hr class="divider">')],
-    ['checks', 'Checks', 'Fine-tuning for the article checks.', `${sw('checkImage', 'Look at the featured image', 'The AI checks it against the MSN and NewsBreak list and the headline.')}<div class="grid2">${num('charsPerLine', 'Characters per line', 'Used to estimate the five-line paragraph limit.', 40, 200)}${num('backfillMinutes', 'Catch up on start (minutes)', 'Cards made this long before a restart are still checked.', 0, 1440)}</div>`],
+    ['checks', 'Checks', 'Fine-tuning for the checks.', `${sw('suggestFixes', 'Suggest a fix for each issue', 'The AI writes the corrected sentence, headline or link text. One extra AI call per check.')}${sw('checkImage', 'Look at the featured image', 'The AI checks it against the MSN and NewsBreak list and the headline.')}<div class="grid2">${num('charsPerLine', 'Characters per line', 'Used to estimate the five-line paragraph limit.', 40, 200)}${num('backfillMinutes', 'Catch up on start (minutes)', 'Cards made this long before a restart are still checked.', 0, 1440)}</div>`],
+    ['digest', 'Daily digest', 'One WhatsApp summary a day: what was checked, the most common issues and who had the most problems.', `${sw('dailyDigest', 'Send a daily digest')}<div class="grid2">${num('digestHour', 'Hour to send it (0 to 23)', `Home Assistant's time zone: ${esc(timezone || 'UTC')}.`, 0, 23)}</div>
+       <div class="btn-row"><button type="button" class="btn" id="test-digest">${icon('send')}Send one now</button><span class="status-line" id="digest-status" role="status"></span></div>`],
+    ['ignores', 'Ignored wording', 'Wording you marked "Never flag this again" on an issue. It isn\'t flagged for that rule any more.', ignoreList(s.ignores)],
     ['rules', 'Rules', 'The guides the checks are based on.', sw('rulesAutoRefresh', 'Download the guides every day', 'Off: the monitor keeps its copy until you download them on the Rules page.')],
   ];
   return `<header class="head"><div><h1>Settings</h1><p>Changes apply as soon as they're saved. Saved keys and tokens are never shown again.</p></div></header>
@@ -306,21 +336,70 @@ async function pageSettings() {
   <form class="settings-main" id="settings" novalidate>${sections.map(x => section(...x)).join('')}
     <div class="save-bar"><button type="submit" class="btn primary" id="save">${icon('done')}Save changes</button><span class="status-line" id="save-status" role="status"></span></div></form></div>`;
 }
+// A Cloudflare key is the account ID plus an API token; both are pasted, the token stays hidden.
+const CF_KEY = /^[a-f0-9]{32}:[\w-]{20,200}$/i;
+function usageMeter(u) {
+  if (!u) return '';
+  const pct = Math.min(100, Math.round((u.neurons / u.limit) * 100));
+  return `<span class="usage" title="Estimated from the tokens Cloudflare reports. Resets at 00:00 UTC."><span class="meter${pct >= 90 ? ' full' : ''}" role="img" aria-label="${pct}% of today's free neurons used"><i style="width:${pct}%"></i></span><span class="num">${u.neurons.toLocaleString()} / ${u.limit.toLocaleString()}</span></span>`;
+}
 function keyList(k, label, keys) {
-  return `<div class="field"><span class="label" id="l-${k}">${label}</span><div class="keys" data-keys="${k}" role="group" aria-labelledby="l-${k}">
-    ${keys.map(x => `<div class="key-row" data-key-i="${x.i}"><span class="avatar num" aria-hidden="true">${x.i + 1}</span><span class="k">Key ending ${esc(x.ends)}</span>
-      <span class="st">${x.at ? `<span class="dot ${x.ok ? 'ok' : 'bad'}" aria-hidden="true"></span>${esc(x.ok ? `Worked ${ago(x.at)}` : `${x.error}, ${ago(x.at)}`)}` : 'Not used yet'}</span>
-      <button type="button" class="btn ghost sm" data-key-remove="${k}:${x.i}" aria-label="Remove key ending ${esc(x.ends)}">${icon('trash')}Remove</button></div>`).join('') || '<p class="hint">No keys yet.</p>'}
+  const cf = k === 'cloudflareKeys';
+  const name = x => (cf ? `Account ${esc(x.account)}..., token ending ${esc(x.ends)}` : `Key ending ${esc(x.ends)}`);
+  const st = x => (x.until > Date.now() ? `<span class="dot bad" aria-hidden="true"></span>${esc(`${x.error}. Back ${ago(x.until)}`)}`
+    : x.at ? `<span class="dot ${x.ok ? 'ok' : 'bad'}" aria-hidden="true"></span>${esc(x.ok ? `Worked ${ago(x.at)}` : `${x.error}, ${ago(x.at)}`)}` : 'Not used yet');
+  return `<div class="field"><span class="label" id="l-${k}">${label}</span>${cf ? '<span class="hint">Each Cloudflare account gives 10,000 free neurons a day. Make an API token with the Workers AI permission (My Profile, API Tokens), and copy the Account ID from the account home page.</span>' : ''}<div class="keys" data-keys="${k}" role="group" aria-labelledby="l-${k}">
+    ${keys.map(x => `<div class="key-row" data-key-i="${x.i}"><span class="avatar num" aria-hidden="true">${x.i + 1}</span><span class="k">${name(x)}</span>${cf ? usageMeter(x.usage) : ''}
+      <span class="st">${st(x)}</span>
+      <button type="button" class="btn ghost sm" data-key-remove="${k}:${x.i}" aria-label="Remove ${name(x)}">${icon('trash')}Remove</button></div>`).join('') || '<p class="hint">No keys yet.</p>'}
     <div class="keys" data-new-keys="${k}"></div>
-    <div class="key-add"><label class="sr-only" for="add-${k}">New ${label.replace(/s$/, '')}</label><input class="input" id="add-${k}" type="password" placeholder="Paste a key" autocomplete="off" spellcheck="false"><button type="button" class="btn" data-key-add="${k}">${icon('plus')}Add</button></div>
+    <div class="key-add">${cf ? `<label class="sr-only" for="add-${k}-acct">Account ID</label><input class="input" id="add-${k}-acct" placeholder="Account ID" autocomplete="off" spellcheck="false">` : ''}<label class="sr-only" for="add-${k}">New ${cf ? 'API token' : label.replace(/s$/, '')}</label><input class="input" id="add-${k}" type="password" placeholder="${cf ? 'API token' : 'Paste a key'}" autocomplete="off" spellcheck="false"><button type="button" class="btn" data-key-add="${k}">${icon('plus')}Add</button></div>
     <span class="err" data-err="${k}"></span></div></div>`;
+}
+// The value a key-add row holds, or '' if it's empty; a half-filled Cloudflare row is an error.
+function pendingKey(k) {
+  const v = $(`#add-${k}`)?.value.trim() || '', acct = $(`#add-${k}-acct`)?.value.trim();
+  if (acct === undefined) return v;
+  if (!v && !acct) return '';
+  const key = `${acct}:${v}`;
+  if (!CF_KEY.test(key)) throw Object.assign(new Error('A Cloudflare key needs the 32-character Account ID and the whole API token'), { errors: { [k]: 'Needs the 32-character Account ID and the whole API token' } });
+  return key;
+}
+// The Cloudflare model picker: a native select of Cloudflare's live list, and a card with the
+// selected model's cost, strengths and weaknesses for this job.
+const cfModel = id => ui.cfModels?.models.find(m => m.id === id);
+function modelOption(m, value) {
+  const bits = [m.checksPerDay != null ? `about ${m.checksPerDay} checks a day` : 'price unknown', m.vision && 'reads images', m.reasoning && 'reasoning', m.beta && 'beta'].filter(Boolean).join(', ');
+  return `<option value="${esc(m.id)}"${m.id === value ? ' selected' : ''}>${esc(m.short)} (${esc(bits)})</option>`;
+}
+function modelPicker(k, label, hint, value) {
+  const models = ui.cfModels.models;
+  const current = cfModel(value) ? '' : `<option value="${esc(value)}" selected>${esc(value)} (not in Cloudflare's list)</option>`;
+  return `<div class="field model-pick"><label for="f-${k}">${label}</label><select class="input" id="f-${k}" data-k="${k}" data-model-pick="${k}">${current}${models.map(m => modelOption(m, value)).join('')}</select>
+    <span class="hint">${hint}</span><span class="err" data-err="${k}"></span><div data-model-info="${k}">${modelInfo(k, value)}</div></div>`;
+}
+function modelInfo(k, id) {
+  const m = cfModel(id);
+  if (!m) return '<p class="hint">Cloudflare doesn\'t list this model any more, or it was typed by hand. Try it before saving.</p>';
+  const usd = n => (n === null ? '?' : `$${n < 1 ? n.toFixed(3).replace(/0+$/, '') : n.toFixed(2)}`);
+  const stat = (b, t) => `<div class="model-stat"><b class="num">${b}</b><span>${t}</span></div>`;
+  return `<div class="model-card">
+    <div class="model-stats">${stat(m.perCheck != null ? m.perCheck.toLocaleString() : '?', 'neurons a check')}${stat(m.checksPerDay != null ? `~${m.checksPerDay}` : '?', 'checks a day per account')}${stat(m.context ? `${Math.round(m.context / 1000)}k` : '?', 'tokens of context')}${stat(`${usd(m.priceIn)} / ${usd(m.priceOut)}`, 'per M tokens in / out')}</div>
+    <div class="btn-row">${[m.vision && 'Reads images', m.reasoning && 'Reasoning', m.tools && 'Structured output', m.beta && 'Beta', m.id === '@cf/google/gemma-4-26b-a4b-it' && 'Default'].filter(Boolean).map(t => `<span class="tag neutral">${t}</span>`).join('')}<span class="tag neutral">${esc(m.author)}</span></div>
+    ${m.description ? `<p class="model-desc">${esc(m.description.length > 320 ? `${m.description.slice(0, 319)}…` : m.description)}</p>` : ''}
+    <div class="pros-cons"><ul class="pros" aria-label="Good for this job">${m.pros.map(x => `<li>${esc(x)}</li>`).join('') || '<li class="muted">Nothing stands out</li>'}</ul><ul class="cons" aria-label="Watch out for">${m.cons.map(x => `<li>${esc(x)}</li>`).join('') || '<li class="muted">Nothing known</li>'}</ul></div>
+    <div class="btn-row"><button type="button" class="btn sm" data-model-try="${k}">${icon('send')}Try it</button><span class="status-line" id="try-${k}" role="status">Sends one tiny request with your first Cloudflare key, to catch paid-only models.</span></div></div>`;
+}
+function ignoreList(list) {
+  return `<div class="keys" data-ignores>${list.map((x, n) => `<div class="key-row" data-ignore-n="${n}"><span class="k">"${esc(x.text)}"</span><span class="tag neutral">${esc(ruleTitle(x.rule))}</span>
+    <span class="st">${esc(when(x.at))}</span><button type="button" class="btn ghost sm" data-ignore-remove="${n}" aria-label="Flag &quot;${esc(x.text)}&quot; again">${icon('trash')}Remove</button></div>`).join('') || '<p class="hint">Nothing yet. Use Not an issue on an issue to add wording here.</p>'}</div>`;
 }
 
 // ---------- detail drawer ----------
 async function openDetail(id) {
   const panel = $('#panel'), scrim = $('#scrim');
   if (!panel.hidden && ui.detail?.id === id) return;
-  ui.returnFocus = document.activeElement;
+  if (panel.hidden) ui.returnFocus = document.activeElement;
   panel.hidden = false; scrim.hidden = false;
   panel.innerHTML = `<div class="drawer-head"><div class="drawer-top"><span class="crumbs">Loading</span><button type="button" class="btn ghost icon-only" data-close aria-label="Close">${icon('x')}</button></div><h2 id="panel-title">Loading the check</h2></div>`;
   requestAnimationFrame(() => { panel.classList.add('open'); scrim.classList.add('open'); });
@@ -341,28 +420,76 @@ function closeDetail(updateHash = true) {
   if (updateHash && location.hash.startsWith('#/check/')) history.replaceState(null, '', `#/${ui.lastPage || 'desk'}`);
   ui.returnFocus?.focus?.();
 }
-function findingHtml(f) {
+function findingHtml(f, i, c, located) {
   const r = RULES[f.rule] || {};
   const guide = ui.ruleData?.guides.find(g => g.key === r.guide);
-  return `<article class="finding"><span class="sev ${f.severity}">${icon(f.severity, VERDICT[f.severity])}</span><div>
-    <h3>${esc(ruleTitle(f.rule))}</h3>
+  const isNew = c.diff?.added.includes(fKey(f));
+  const prefill = String(f.evidence || '').replace(/^"|"$/g, '');
+  return `<article class="finding" id="f-${i}"><span class="sev ${f.severity}">${icon(f.severity, VERDICT[f.severity])}</span><div>
+    <h3>${esc(ruleTitle(f.rule))}${isNew ? ' <span class="tag accent">New</span>' : ''}</h3>
     ${f.evidence ? `<p class="found">${esc(f.evidence)}</p>` : ''}${f.note ? `<p class="note">${esc(f.note)}</p>` : ''}
+    ${f.fix ? `<div class="fix"><div class="fix-head">${icon('wand')}<span>Suggested fix</span><button type="button" class="btn ghost sm" data-copy-fix="${i}">${icon('copy')}<span>Copy</span></button></div><p>${esc(f.fix)}</p></div>` : ''}
     ${r.quote ? `<p class="guide-line"><q>${esc(r.quote)}</q>${guide ? ` <a href="${esc(guide.url)}" target="_blank" rel="noopener">${esc(guide.title)}</a>` : ''}</p>` : ''}
-    <div class="by"><span class="tag ${f.by === 'ai' ? 'accent' : 'neutral'}">${f.by === 'ai' ? 'AI, double-checked' : 'Code'}</span></div></div></article>`;
+    <div class="by"><span class="tag ${f.by === 'ai' ? 'accent' : 'neutral'}">${f.by === 'ai' ? 'AI, double-checked' : 'Code'}</span>
+      ${located ? `<button type="button" class="btn ghost sm" data-locate="${i}">${icon('locate')}Show in article</button>` : ''}
+      <button type="button" class="btn ghost sm" data-not-issue="${i}" aria-expanded="false" aria-controls="ni-${i}">${icon('eyeOff')}Not an issue</button></div>
+    <div class="not-issue" id="ni-${i}" hidden>
+      <button type="button" class="btn sm" data-fhide="${i}">Hide on this check only</button>
+      <div class="field"><label for="ni-text-${i}">Or never flag this wording again for "${esc(ruleTitle(f.rule))}"</label>
+        <div class="key-add"><input class="input" id="ni-text-${i}" value="${esc(prefill)}" maxlength="300" spellcheck="false"><button type="button" class="btn sm" data-fforever="${i}">Never flag this</button></div>
+        <span class="hint">Trim it to just the part that's fine, like AR-15. Remove it later in Settings, Ignored wording.</span></div></div></div></article>`;
+}
+// The article text with each finding's words marked, so it can be read in context.
+function needles(f) {
+  const ev = String(f.evidence || '').replace(/^"|"$/g, '').replace(/^…|…$/g, '').trim();
+  if (!ev || /^(No |Block \d|\d+ (words|interlinks?)\.)/.test(ev)) return [];
+  return [ev, ...ev.split(/, | \| /).map(x => x.replace(/^…|…$/g, '').trim())].filter(x => x.length >= 3);
+}
+function markArticle(blocks, findings) {
+  const located = new Set(), byBlock = blocks.map(() => []);
+  findings.forEach((f, i) => {
+    if (f.hidden) return;
+    for (const n of needles(f)) {
+      const low = n.toLowerCase();
+      const b = blocks.findIndex(x => x.text && x.text.toLowerCase().includes(low));
+      if (b < 0) continue;
+      const a = blocks[b].text.toLowerCase().indexOf(low);
+      byBlock[b].push({ a, z: a + n.length, i, sev: f.severity }); located.add(i);
+      break;
+    }
+  });
+  const html = blocks.map((b, n) => {
+    if (b.type === 'embed') return `<p class="art-embed">${icon('external')}${esc(b.provider || 'Embed')}: ${esc(b.url || '')}</p>`;
+    const tag = b.type === 'h2' || b.type === 'h3' ? b.type : 'p';
+    let out = '', at = 0;
+    for (const m of byBlock[n].sort((x, y) => x.a - y.a)) {
+      if (m.a < at) continue;
+      out += `${esc(b.text.slice(at, m.a))}<mark class="hl ${m.sev}" id="hl-${m.i}">${esc(b.text.slice(m.a, m.z))}</mark>`;
+      at = m.z;
+    }
+    return `<${tag}>${out}${esc(b.text.slice(at))}</${tag}>`;
+  }).join('');
+  return { html, located };
 }
 function detailHtml(c) {
   const i = c.info || {};
-  const problems = c.findings.filter(f => f.severity === 'problem'), checks = c.findings.filter(f => f.severity !== 'problem');
+  const shown = c.findings.map((f, n) => ({ f, n })).filter(x => !x.f.hidden), hidden = c.findings.map((f, n) => ({ f, n })).filter(x => x.f.hidden);
+  const text = c.kind === 'article' && Array.isArray(i.body) && i.body.length ? markArticle(i.body, c.findings) : null;
+  const problems = shown.filter(x => x.f.severity === 'problem'), checks = shown.filter(x => x.f.severity !== 'problem');
   const actions = `<div class="btn-row">
-    ${c.status === 'done' && c.verdict !== 'clear' ? (c.dismissed ? `<button type="button" class="btn" data-undismiss="${c.id}">${icon('undo')}Back to Needs you</button>` : `<button type="button" class="btn primary" data-dismiss="${c.id}">${icon('done')}Mark as fine</button>`) : ''}
+    ${c.status === 'done' && c.verdict !== 'clear' ? (c.dismissed ? `<button type="button" class="btn" data-undismiss="${c.id}" aria-keyshortcuts="U">${icon('undo')}Back to Needs you</button>` : `<button type="button" class="btn primary" data-dismiss="${c.id}" aria-keyshortcuts="F">${icon('done')}Mark as fine</button>`) : ''}
     <a class="btn" href="${esc(c.card.url)}" target="_blank" rel="noopener">${icon('external')}Card</a>
     ${i.link ? `<a class="btn" href="${esc(i.link)}" target="_blank" rel="noopener">${icon('external')}Article</a>` : ''}
     ${c.card.editUrl ? `<a class="btn" href="${esc(c.card.editUrl)}" target="_blank" rel="noopener">${icon('external')}Edit</a>` : ''}
-    <button type="button" class="btn ghost" data-recheck="${c.id}">${icon('refresh')}Recheck</button>
-    ${c.findings.length ? `<button type="button" class="btn ghost" data-copy>${icon('copy')}<span>Copy issues</span></button>` : ''}</div>`;
-  const status = c.status === 'done' ? `${sevTag(c.dismissed ? 'clear' : c.verdict)}<span>${esc(countText(c.findings))}, checked ${ago(c.finishedAt)}</span>${c.dismissed ? '<span class="tag neutral">Marked as fine</span>' : ''}`
+    <button type="button" class="btn ghost" data-recheck="${c.id}" aria-keyshortcuts="R">${icon('refresh')}Recheck</button>
+    ${vis(c.findings).length ? `<button type="button" class="btn ghost" data-copy aria-keyshortcuts="C">${icon('copy')}<span>Copy issues</span></button>` : ''}</div>`;
+  const diff = c.diff && c.status === 'done' && (c.diff.fixed.length || c.diff.added.length) ? `<span class="tag clear">${c.diff.fixed.length} fixed</span><span class="tag neutral">${c.diff.added.length} new</span><span>since the last check</span>` : '';
+  const status = c.status === 'done' ? `${sevTag(c.dismissed ? 'clear' : c.verdict)}<span>${esc(countText(c.findings))}, checked ${ago(c.finishedAt)}</span>${c.dismissed ? '<span class="tag neutral">Marked as fine</span>' : ''}${diff}`
     : `<span class="tag neutral">${STATUS[c.status] || c.status}</span>${c.error ? `<span>${esc(c.error)}</span>` : ''}`;
-  const group = (title, list, sev) => (list.length ? `<section aria-label="${title}"><div class="group-title"><span class="sev ${sev}" aria-hidden="true">${icon(sev)}</span>${title} <span class="muted num">${list.length}</span></div><div class="findings">${list.map(findingHtml).join('')}</div></section>` : '');
+  const group = (title, list, sev) => (list.length ? `<section aria-label="${title}"><div class="group-title"><span class="sev ${sev}" aria-hidden="true">${icon(sev)}</span>${title} <span class="muted num">${list.length}</span></div><div class="findings">${list.map(x => findingHtml(x.f, x.n, c, text?.located.has(x.n))).join('')}</div></section>` : '');
+  const fixedGroup = c.diff?.fixed.length && c.status === 'done' ? `<section aria-label="Fixed since the last check"><div class="group-title"><span class="sev clear" aria-hidden="true">${icon('done')}</span>Fixed since the last check <span class="muted num">${c.diff.fixed.length}</span></div><div class="findings">${c.diff.fixed.map(f => `<div class="finding small"><span class="sev clear">${icon('done', 'Fixed')}</span><div><h3>${esc(ruleTitle(f.rule))}</h3>${f.evidence ? `<p class="found struck">${esc(f.evidence)}</p>` : ''}</div></div>`).join('')}</div></section>` : '';
+  const hiddenGroup = hidden.length ? `<details class="hidden-group"><summary>${icon('eyeOff')}Hidden <span class="muted num">${hidden.length}</span></summary><div class="findings">${hidden.map(({ f, n }) => `<div class="finding small"><span class="sev ${f.severity}">${icon(f.severity, VERDICT[f.severity])}</span><div><h3>${esc(ruleTitle(f.rule))}</h3>${f.evidence ? `<p class="found">${esc(f.evidence)}</p>` : ''}<div class="by"><span class="tag neutral">${f.hidden === 'ignored' ? 'Ignored wording' : 'Hidden on this check'}</span><button type="button" class="btn ghost sm" data-funhide="${n}">${icon('undo')}Show again</button></div></div></div>`).join('')}</div></details>` : '';
+  const articleText = text ? `<details class="card art-text" id="art-text"><summary><span>${icon('book')}Article text</span><span class="meta-r">${text.located.size ? `${plural(text.located.size, 'issue')} marked` : 'Nothing marked'}</span></summary><div class="art-body">${text.html}</div></details>` : '';
   const checkedBy = `${esc(i.engine ? `Code and ${i.engine}${i.factEngine ? `, headline fact check by ${i.factEngine}` : ''}` : 'Code')}${i.aiNote ? `. ${esc(i.aiNote)}` : ''}`;
   const article = c.kind === 'article' && c.status === 'done' ? `<section class="card" aria-labelledby="h-art"><div class="card-head"><h2 id="h-art">Published article</h2>${i.published ? `<span class="meta-r">${when(Date.parse(i.published))}</span>` : ''}</div>
     <div class="article-card"><div>${i.image ? `<img src="${esc(i.image.preview || i.image.url)}" alt="${esc(i.image.title || 'Featured image')}" loading="lazy"><div class="img-caption"><strong>${esc(i.image.title || '(no title)')}</strong><span>${esc(String(i.image.caption || '').replace(/<[^>]+>/g, '').trim() || '(no credit)')}</span><span class="num">${i.image.width || '?'} x ${i.image.height || '?'}</span></div>` : `<div class="no-image">${icon('imageOff')}<span>No featured image</span></div>`}</div>
@@ -377,14 +504,23 @@ function detailHtml(c) {
   return `<div class="drawer-head"><div class="drawer-top"><div class="crumbs">${site(c.card.site)}<span class="sep" aria-hidden="true">/</span><span>${KIND[c.kind]}</span><span class="sep" aria-hidden="true">/</span>${who(c.card.writer)}${c.card.list ? `<span class="sep" aria-hidden="true">/</span><span>${esc(c.card.list)}</span>` : ''}</div><button type="button" class="btn ghost icon-only" data-close aria-label="Close">${icon('x')}</button></div>
     <h2 id="panel-title">${esc(i.title || c.card.title)}</h2><div class="drawer-status">${status}</div>${actions}</div>
     <div class="drawer-body">${group('Problems', problems, 'problem')}${group('To check', checks, 'check')}
-      ${!c.findings.length && c.status === 'done' ? `<div class="card empty-state"><span class="badge-ic">${icon('done')}</span><h3>No issues found</h3><p>Every rule the monitor can check passed.</p></div>` : ''}
-      ${article}${pitch}${pending}${msgs ? `<section aria-labelledby="h-m"><div class="group-title" id="h-m">WhatsApp</div><div class="msgs">${msgs}</div></section>` : ''}</div>`;
+      ${!shown.length && c.status === 'done' ? `<div class="card empty-state"><span class="badge-ic">${icon('done')}</span><h3>No issues found</h3><p>${hidden.length ? 'Everything left was marked Not an issue.' : 'Every rule the monitor can check passed.'}</p></div>` : ''}
+      ${fixedGroup}${hiddenGroup}${articleText}${article}${pitch}${pending}${msgs ? `<section aria-labelledby="h-m"><div class="group-title" id="h-m">WhatsApp</div><div class="msgs">${msgs}</div></section>` : ''}</div>`;
 }
-const issuesText = c => [`${siteOf(c.card.site).label} ${KIND[c.kind]}: "${c.card.title}"`, ...c.findings.map((f, n) => `${n + 1}. ${VERDICT[f.severity]}: ${ruleTitle(f.rule)}${f.evidence ? `\n   Found: ${f.evidence}` : ''}${f.note ? `\n   ${f.note}` : ''}${RULES[f.rule]?.quote ? `\n   Guide: "${RULES[f.rule].quote}"` : ''}`)].join('\n');
+const issuesText = c => [`${siteOf(c.card.site).label} ${KIND[c.kind]}: "${c.card.title}"`, ...vis(c.findings).map((f, n) => `${n + 1}. ${VERDICT[f.severity]}: ${ruleTitle(f.rule)}${f.evidence ? `\n   Found: ${f.evidence}` : ''}${f.note ? `\n   ${f.note}` : ''}${f.fix ? `\n   Fix: ${f.fix}` : ''}${RULES[f.rule]?.quote ? `\n   Guide: "${RULES[f.rule].quote}"` : ''}`)].join('\n');
+// A message for a writer: their most common issues, each with the guide line, a real example and its fix.
+function feedbackText(w) {
+  const first = String(w.writer || '').split(/[\s,]+/)[0] || 'there';
+  const items = w.top.slice(0, 4).map(([r, n], i) => {
+    const ex = w.examples?.[r] || {};
+    return [`${i + 1}. ${ruleTitle(r)} (${plural(n, 'time')})`, RULES[r]?.quote && `   Guide: "${RULES[r].quote}"`, ex.evidence && `   Example: ${ex.evidence}`, ex.fix && `   Better: ${ex.fix}`].filter(Boolean).join('\n');
+  });
+  return [`Hi ${first}, a few things from your last 30 days of stories (${plural(w.checks, 'check')}) to keep an eye on:`, '', items.join('\n\n'), '', 'Thanks!'].join('\n');
+}
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-open],[data-close],[data-fkind],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#scrim,#theme');
+  const t = e.target.closest('[data-open],[data-close],[data-fkind],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-copy-fix],[data-not-issue],[data-fhide],[data-fforever],[data-funhide],[data-locate],[data-feedback],[data-ignore-remove],[data-model-try],#refresh-models,[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#test-digest,#show-keys,#scrim,#theme');
   if (!t) return;
   const d = t.dataset;
   if (t.id === 'theme') {
@@ -393,6 +529,24 @@ document.addEventListener('click', async e => {
     return renderShell();
   }
   if (t.id === 'scrim' || 'close' in d) return closeDetail();
+  if (t.id === 'show-keys') return showKeys();
+  if (d.notIssue) { const p = $(`#ni-${d.notIssue}`), open = p.hidden; p.hidden = !open; t.setAttribute('aria-expanded', open); if (open) $(`#ni-text-${d.notIssue}`)?.focus(); return; }
+  if (d.locate) {
+    const box = $('#art-text'), m = $(`#hl-${d.locate}`);
+    if (!box || !m) return;
+    box.open = true;
+    m.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+    m.classList.remove('flash'); void m.offsetWidth; m.classList.add('flash');
+    return;
+  }
+  if (d.ignoreRemove) {
+    const n = Number(d.ignoreRemove), row = t.closest('.key-row'), x = draft.ignores[n];
+    x.removed = !x.removed; draft.ignoresChanged = true;
+    row.classList.toggle('removed', x.removed);
+    t.innerHTML = x.removed ? `${icon('undo')}Undo` : `${icon('trash')}Remove`;
+    say(x.removed ? 'It will be flagged again once you save' : 'Kept');
+    return;
+  }
   if (d.open) { location.hash = `#/check/${d.open}`; return; }
   if (d.jump) { e.preventDefault(); document.getElementById(d.jump)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
   if (t.matches('[role="radio"]')) t.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]').forEach(r => r.setAttribute('aria-checked', r === t));
@@ -415,16 +569,37 @@ document.addEventListener('click', async e => {
     return;
   }
   if (d.keyAdd) {
-    const k = d.keyAdd, input = $(`#add-${k}`), v = input.value.trim();
-    if (!v) { input.focus(); return; }
-    draft.keys[k].add.push(v); input.value = '';
+    const k = d.keyAdd, input = $(`#add-${k}`), err = $(`[data-err="${k}"]`);
+    let v;
+    try { v = pendingKey(k); } catch (x) { err.textContent = x.errors[k]; say(x.message); return; }
+    if (!v) { ($(`#add-${k}-acct`) || input).focus(); return; }
+    err.textContent = '';
+    draft.keys[k].add.push(v); input.value = ''; if ($(`#add-${k}-acct`)) $(`#add-${k}-acct`).value = '';
     $(`[data-new-keys="${k}"]`).insertAdjacentHTML('beforeend', `<div class="key-row"><span class="avatar" aria-hidden="true">${icon('plus')}</span><span class="k">New key ending ${esc(v.slice(-4))}</span><span class="st">Saved when you press Save</span></div>`);
     say('Key added. Press Save changes to keep it.'); return;
   }
   const busy = async (fn, done) => { t.setAttribute('aria-busy', 'true'); t.disabled = true; try { await fn(); if (done) say(done); } catch (err) { say(err.message); alertIn(t, err.message); } finally { t.removeAttribute('aria-busy'); t.disabled = false; } };
   if (d.recheck) return busy(async () => { await api(`/api/check/${d.recheck}/recheck`, { method: 'POST' }); ui.detail = null; await openDetail(Number(d.recheck)); }, 'Recheck started');
   if (d.dismiss || d.undismiss) return busy(async () => { const id = d.dismiss || d.undismiss; await api(`/api/check/${id}/${d.dismiss ? 'dismiss' : 'undismiss'}`, { method: 'POST' }); ui.detail = null; await openDetail(Number(id)); render(); }, d.dismiss ? 'Marked as fine' : 'Back in Needs you');
-  if ('copy' in d) return busy(async () => { await navigator.clipboard.writeText(issuesText(ui.detail)); t.querySelector('span').textContent = 'Copied'; }, 'Issues copied');
+  if ('copy' in d) return busy(async () => { await copyText(issuesText(ui.detail)); t.querySelector('span').textContent = 'Copied'; }, 'Issues copied');
+  if (d.copyFix) return busy(async () => { await copyText(ui.detail.findings[Number(d.copyFix)].fix); t.querySelector('span').textContent = 'Copied'; }, 'Fix copied');
+  if (d.feedback) return busy(async () => { await copyText(feedbackText(ui.writers.find(w => w.writer === d.feedback))); t.querySelector('span').textContent = 'Copied'; }, 'Feedback copied');
+  const refreshDetail = async id => { ui.detail = null; await openDetail(id); render(); };
+  if (d.fhide) return busy(() => api(`/api/check/${ui.detail.id}/finding/${d.fhide}/hide`, { method: 'POST', body: {} }).then(() => refreshDetail(ui.detail.id)), 'Hidden on this check');
+  if (d.funhide) return busy(() => api(`/api/check/${ui.detail.id}/finding/${d.funhide}/unhide`, { method: 'POST' }).then(() => refreshDetail(ui.detail.id)), 'Shown again');
+  if (d.fforever) {
+    const text = $(`#ni-text-${d.fforever}`).value.trim();
+    if (!text) { $(`#ni-text-${d.fforever}`).focus(); return; }
+    return busy(() => api(`/api/check/${ui.detail.id}/finding/${d.fforever}/hide`, { method: 'POST', body: { forever: true, text } }).then(() => refreshDetail(ui.detail.id)), `"${text}" won't be flagged again`);
+  }
+  if (d.modelTry) return busy(async () => {
+    const st = $(`#try-${d.modelTry}`), model = $(`#f-${d.modelTry}`).value;
+    st.className = 'status-line'; st.textContent = `Trying ${model}...`;
+    const r = await api('/api/cloudflare/try', { method: 'POST', body: { model } });
+    st.className = `status-line ${r.ok ? 'good' : 'bad'}`; st.textContent = r.ok ? 'Works. Press Save changes to use it.' : r.error;
+  });
+  if (t.id === 'refresh-models') return busy(async () => { await api('/api/cloudflare/models?refresh=1'); await render(); }, 'Model list refreshed');
+  if (t.id === 'test-digest') return busy(async () => { const st = $('#digest-status'); st.className = 'status-line'; st.textContent = 'Sending...'; await api('/api/test/digest', { method: 'POST' }); st.className = 'status-line good'; st.textContent = 'Sent. Check your WhatsApp (or Messages if sending is off).'; });
   if (d.resend) return busy(async () => { await api(`/api/messages/${d.resend}/resend`, { method: 'POST' }); render(); }, 'Sent again');
   if (t.id === 'refresh-rules') return busy(async () => { const r = await api('/api/rules/refresh', { method: 'POST' }); ui.ruleData = null; await render(); say(r.changed.length ? `Updated: ${r.changed.join(', ')}` : r.failed.length ? `Couldn't download: ${r.failed.join('; ')}` : 'The guides haven\'t changed'); });
   if (t.id === 'test-ai') return busy(async () => {
@@ -439,13 +614,18 @@ function alertIn(t, msg) { const s = t.parentElement?.querySelector('.status-lin
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#panel').hidden) closeDetail();
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-open],tr[data-writer]')) { e.preventDefault(); e.target.click(); }
-  if (e.key === 'Enter' && e.target.matches('[id^="add-"]')) { e.preventDefault(); $(`[data-key-add="${e.target.id.slice(4)}"]`)?.click(); }
+  if (e.key === 'Enter' && e.target.matches('[id^="add-"]')) { e.preventDefault(); $(`[data-key-add="${e.target.id.slice(4).replace(/-acct$/, '')}"]`)?.click(); }
+  if (e.key === 'Enter' && e.target.matches('[id^="ni-text-"]')) { e.preventDefault(); $(`[data-fforever="${e.target.id.slice(8)}"]`)?.click(); }
   if (e.key === 'Tab' && !$('#panel').hidden) { // keep focus inside the open drawer
     const f = [...$('#panel').querySelectorAll('a[href],button:not([disabled]),input')]; if (!f.length) return;
     if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
   }
 });
 let qTimer;
+document.addEventListener('change', e => {
+  const k = e.target.dataset?.modelPick;
+  if (k) $(`[data-model-info="${k}"]`).innerHTML = modelInfo(k, e.target.value);
+});
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { clearTimeout(qTimer); qTimer = setTimeout(async () => { ui.list.q = e.target.value; await render(); const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); }
 });
@@ -454,11 +634,19 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   const form = e.target, out = { ...draft.switches };
   form.querySelectorAll('[data-k]').forEach(i => { if (i.type === 'password' && !i.value) return; out[i.dataset.k] = 'num' in i.dataset ? Number(i.value) : i.value; });
-  for (const k of ['geminiKeys', 'mimoKeys']) {
-    const pending = $(`#add-${k}`).value.trim(); // a pasted key counts even if Add wasn't pressed
-    const kk = { keep: draft.keys[k].keep, add: [...draft.keys[k].add, ...(pending ? [pending] : [])] };
-    if (kk.add.length || kk.keep.length !== ui.settings[k].length) out[k] = kk;
+  const btn0 = $('#save-status');
+  try {
+    for (const k of KEY_LISTS) {
+      const pending = pendingKey(k); // a pasted key counts even if Add wasn't pressed
+      const kk = { keep: draft.keys[k].keep, add: [...draft.keys[k].add, ...(pending ? [pending] : [])] };
+      if (kk.add.length || kk.keep.length !== ui.settings[k].length) out[k] = kk;
+    }
+  } catch (err) {
+    btn0.textContent = err.message; btn0.className = 'status-line bad';
+    for (const [k, m] of Object.entries(err.errors || {})) { const x = form.querySelector(`[data-err="${k}"]`); if (x) x.textContent = m; }
+    return;
   }
+  if (draft.ignoresChanged) out.ignores = draft.ignores.filter(x => !x.removed).map(({ rule, text, at }) => ({ rule, text, at }));
   const sites = {}; form.querySelectorAll('[data-pc]').forEach(i => { sites[i.dataset.pc] = { primaryCategory: i.value, ...(draft.sites[i.dataset.pc] || {}) }; });
   out.sites = sites;
   const btn = $('#save'), st = $('#save-status');
@@ -489,6 +677,51 @@ document.addEventListener('keydown', e => {
   items[next].click();
 });
 new MutationObserver(() => rove()).observe(document.body, { childList: true, subtree: true });
+
+// Keyboard shortcuts. j/k move through the list (or to the next check when the drawer is open).
+const KEYS = [['j / k', 'Next / previous row, or next / previous check in the drawer'], ['Enter', 'Open the selected row'], ['f', 'Mark as fine'], ['u', 'Back to Needs you'],
+  ['r', 'Recheck'], ['c', 'Copy issues'], ['a', 'Open the article'], ['/', 'Search (All checks)'], ['g then d / a / w / s', 'Go to Desk, All checks, Writers, Settings'], ['Esc', 'Close the drawer'], ['?', 'This list']];
+function showKeys() {
+  let dlg = $('#keys');
+  if (!dlg) {
+    dlg = Object.assign(document.createElement('dialog'), { id: 'keys', className: 'keys-dialog' });
+    dlg.setAttribute('aria-labelledby', 'keys-title');
+    dlg.innerHTML = `<div class="card-head"><h2 id="keys-title">Keyboard shortcuts</h2><button type="button" class="btn ghost icon-only" aria-label="Close" data-close-keys>${icon('x')}</button></div>
+      <dl class="keys-list">${KEYS.map(([k, t]) => `<dt>${k.split(' ').map((x, _, all) => (/^(\/|then|or)$/.test(x) && all.length > 1 ?`<span class="muted">${x}</span>` : `<kbd>${esc(x)}</kbd>`)).join(' ')}</dt><dd>${esc(t)}</dd>`).join('')}</dl>`;
+    dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close-keys]')) dlg.close(); });
+    document.body.append(dlg);
+  }
+  dlg.showModal();
+}
+function stepRow(dir) {
+  const rows = [...$('#main').querySelectorAll('[data-open]')];
+  const ids = [...new Set(rows.map(r => Number(r.dataset.open)))];
+  if (!ids.length) return;
+  if (!$('#panel').hidden && ui.detail) {
+    const next = ids[ids.indexOf(ui.detail.id) + dir];
+    if (next) location.hash = `#/check/${next}`; else say(dir > 0 ? 'Last one in the list' : 'First one in the list');
+    return;
+  }
+  const at = rows.indexOf(document.activeElement.closest?.('[data-open]'));
+  (rows[at < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, at + dir))])?.focus();
+}
+let gPending = 0;
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable], dialog[open]')) return;
+  const k = e.key, panel = $('#panel'), open = !panel.hidden;
+  if (Date.now() - gPending < 1200 && 'daws'.includes(k)) { gPending = 0; location.hash = `#/${{ d: 'desk', a: 'checks', w: 'writers', s: 'settings' }[k]}`; return; }
+  if (k === 'g') { gPending = Date.now(); return; }
+  if (k === '?' || (k === '/' && e.shiftKey)) { e.preventDefault(); showKeys(); return; }
+  if (k === 'j' || k === 'k') { e.preventDefault(); stepRow(k === 'j' ? 1 : -1); return; }
+  if (k === '/' && $('#q')) { e.preventDefault(); $('#q').focus(); return; }
+  if (!open) return;
+  const click = sel => { const b = $(sel, panel); if (b) { e.preventDefault(); b.click(); } };
+  if (k === 'f') click('[data-dismiss]');
+  else if (k === 'u') click('[data-undismiss]');
+  else if (k === 'r') click('[data-recheck]');
+  else if (k === 'c') click('[data-copy]');
+  else if (k === 'a' && ui.detail?.info?.link) window.open(ui.detail.info.link, '_blank', 'noopener');
+});
 
 const PAGE_RENDER = { desk: pageDesk, checks: pageChecks, writers: pageWriters, rules: pageRules, messages: pageMessages, activity: pageActivity, settings: pageSettings };
 // Live: the desk refreshes every 10 s, the countdown rings every second.

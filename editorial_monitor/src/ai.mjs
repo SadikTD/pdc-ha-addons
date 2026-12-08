@@ -1,41 +1,167 @@
-// The AI reviewer: Gemini 3.5 Flash-Lite first, MiMo V2.6 Flash if Gemini fails. The model
-// gets the guides word for word and may only report rules from the catalog, each with
-// evidence quoted from the material. A finding whose evidence isn't in the material is
-// dropped, so the model can't invent problems.
+// The AI reviewer. Providers are tried in order: Cloudflare Workers AI (free, 10,000 neurons a
+// day per account), then Gemini, then MiMo. Each provider can have several keys, so when one
+// account's daily allowance runs out the next takes over. The model gets the guides word for
+// word and may only report rules from the catalog, each with evidence quoted from the
+// material. A finding whose evidence isn't in the material is dropped, so the model can't
+// invent problems.
 import { aiRules, RULES } from './catalog.mjs';
 import { GUIDES } from './rules.mjs';
 import { norm, clip } from './text.mjs';
 
-export const DEFAULT_MODELS = { gemini: 'gemini-3.5-flash-lite', mimo: 'mimo-v2.6-flash' };
+export const DEFAULT_MODELS = {
+  cloudflare: '@cf/google/gemma-4-26b-a4b-it', cloudflareFact: '@cf/openai/gpt-oss-120b',
+  gemini: 'gemini-3.5-flash-lite', mimo: 'mimo-v2.6-flash',
+};
+export const PROVIDERS = ['cloudflare', 'gemini', 'mimo'];
+export const PROVIDER_NAME = { cloudflare: 'Cloudflare', gemini: 'Gemini', mimo: 'MiMo' };
 
-// All keys of a provider, in order: settings.geminiKeys / mimoKeys (lists) plus the older
-// single geminiKey / mimoKey.
+// All keys of a provider, in order: settings.<provider>Keys (lists) plus the older single
+// geminiKey / mimoKey. A Cloudflare key is "<account id>:<API token>".
 export const keysOf = (settings, provider) => [...new Set([...(settings[`${provider}Keys`] || []), settings[`${provider}Key`]].map(k => String(k || '').trim()).filter(Boolean))];
+export const hasAI = settings => PROVIDERS.some(p => keysOf(settings, p).length > 0);
 
 // A key that hit its rate limit (429) rests for 2 minutes; one that was refused (400/401/403,
-// a wrong or disabled key) for 30. The next key is used meanwhile. Shown in Settings.
+// a wrong or disabled key) for 30. A Cloudflare account whose free daily allowance is used up
+// (error 3036) rests until it resets at 00:00 UTC. The next key is used meanwhile.
 const resting = new Map(); // key -> { until, reason }
-export const keyStatus = new Map(); // key -> { ok, at, error }
+export const keyStatus = new Map(); // key -> { ok, at, error, until }
 const REST = { 429: 2 * 60000, 400: 30 * 60000, 401: 30 * 60000, 403: 30 * 60000 };
+export const nextUtcMidnight = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1); };
 
-export async function callModel(settings, { prompt, image }, fetcher = fetch, clock = Date.now, retryDelay = 2000) {
-  const gModel = settings.geminiModel || DEFAULT_MODELS.gemini, mModel = settings.mimoModel || DEFAULT_MODELS.mimo;
-  const attempts = [
+// Neurons per million tokens [input, output] from Cloudflare's pricing page (2026-12-08), to
+// estimate how much of each account's 10,000 a day is used. Unknown models aren't estimated.
+const NEURONS = {
+  '@cf/google/gemma-4-26b-a4b-it': [9091, 27273], '@cf/meta/llama-4-scout-17b-16e-instruct': [24545, 77273],
+  '@cf/mistralai/mistral-small-3.1-24b-instruct': [31876, 50488], '@cf/openai/gpt-oss-120b': [31818, 68182],
+  '@cf/qwen/qwen3-30b-a3b-fp8': [4625, 30475], '@cf/meta/llama-3.3-70b-instruct-fp8-fast': [26668, 204805], '@cf/meta/llama-3.1-8b-instruct-fp8-fast': [4119, 34868],
+};
+export const FREE_NEURONS = 10000;
+export const neuronsFor = (model, u) => { const r = NEURONS[model]; return r && u ? Math.round(((u.prompt_tokens || 0) * r[0] + (u.completion_tokens || 0) * r[1]) / 1e6) : null; };
+
+// ---------- Cloudflare's model list, for the model picker in Settings ----------
+// Cloudflare bills $0.011 per 1,000 neurons, so a price in dollars per million tokens converts
+// straight to neurons (llama-4-scout: $0.27 -> 24,545, the same as the pricing page).
+const NEURONS_PER_USD = 1000 / 0.011;
+// One check: the full review of an article with all seven guides is about 20,000 tokens in and
+// 1,500 out (2026-12-08 estimate); fact check, double check and fixes are smaller.
+export const CHECK_TOKENS = { in: 20000, out: 1500 };
+const yes = v => v === true || v === 'true' || v === 1;
+// One model from /ai/models/search, in either Cloudflare's own shape (properties:
+// [{ property_id, value }], prices per M tokens) or the OpenRouter shape (pricing per token).
+export function normalizeModel(m) {
+  const props = Object.fromEntries((Array.isArray(m.properties) ? m.properties : []).map(p => [p.property_id, p.value]));
+  const id = String(m.name?.startsWith('@') ? m.name : m.id || m.name || '');
+  if (!/^@(cf|hf)\//.test(id)) return null;
+  const priceOf = re => { const p = (Array.isArray(props.price) ? props.price : []).find(x => re.test(x.unit || '')); return p ? Number(p.price) : null; };
+  let priceIn = priceOf(/input/i), priceOut = priceOf(/output/i);
+  if (priceIn === null && m.pricing) { priceIn = Number(m.pricing.prompt) * 1e6 || null; priceOut = Number(m.pricing.completion) * 1e6 || null; }
+  const text = `${id} ${m.description || ''} ${(m.tags || []).join(' ')}`;
+  const modalities = [...(m.architecture?.input_modalities || [])];
+  const model = {
+    id, short: id.replace(/^@\w+\/[^/]+\//, ''), author: id.split('/')[1] || '', description: String(m.description || '').trim(),
+    context: Number(props.context_window || props.max_input_tokens || m.context_length) || null,
+    priceIn, priceOut,
+    vision: yes(props.vision) || modalities.includes('image') || /\bvision\b|\bimages?\b|multimodal|\bvl\b/i.test(text),
+    tools: yes(props.function_calling) || (m.supported_parameters || []).includes('tools'),
+    reasoning: yes(props.reasoning) || /reasoning|thinking|\br1\b|qwq|gpt-oss/i.test(text),
+    beta: yes(props.beta), deprecation: props.planned_deprecation_date || null,
+    small: /(^|[-_])(0\.5|1|1\.5|2|3|7|8)b([-_]|$)/i.test(id.split('/').pop()),
+  };
+  if (priceIn !== null && priceOut !== null) {
+    model.perCheck = Math.round((CHECK_TOKENS.in * priceIn + CHECK_TOKENS.out * priceOut) / 1e6 * NEURONS_PER_USD);
+    model.checksPerDay = model.perCheck ? Math.floor(FREE_NEURONS / model.perCheck) : null;
+    NEURONS[id] = [priceIn * NEURONS_PER_USD, priceOut * NEURONS_PER_USD]; // live prices for the usage estimate too
+  }
+  return { ...model, ...prosCons(model) };
+}
+function prosCons(m) {
+  const pros = [], cons = [];
+  if (m.checksPerDay >= 20) pros.push(`About ${m.checksPerDay} checks a day per free account`);
+  else if (m.checksPerDay !== undefined && m.checksPerDay < 8) cons.push(`Only about ${m.checksPerDay} checks a day per free account`);
+  else if (m.checksPerDay) pros.push(`About ${m.checksPerDay} checks a day per free account`);
+  if (m.priceIn === null) cons.push('No price listed, so usage can\'t be estimated');
+  if (m.context >= 100000) pros.push(`Large context (${Math.round(m.context / 1000)}k tokens)`);
+  else if (m.context && m.context < 32000) cons.push(`Small context (${Math.round(m.context / 1000)}k tokens): the guides plus an article may not fit`);
+  if (m.vision) pros.push('Can look at the featured image'); else cons.push('Can\'t see the featured image');
+  if (m.tools) pros.push('Supports structured output');
+  if (m.reasoning) { pros.push('Thinks before answering, usually better judgment'); cons.push('Slower, and thinking uses extra neurons'); }
+  if (m.small) cons.push('Small model: expect more false alarms');
+  if (m.beta) cons.push('Beta: may change or be removed');
+  if (m.deprecation) cons.push(`Being retired on ${String(m.deprecation).slice(0, 10)}`);
+  return { pros, cons };
+}
+export async function listCloudflareModels(key, fetcher = fetch) {
+  const [account, token] = key.split(':');
+  const all = [];
+  for (let page = 1; page <= 5; page++) {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/models/search?task=${encodeURIComponent('Text Generation')}&per_page=100&page=${page}`;
+    const res = await fetcher(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'Cloudflare refused the token (it needs the Workers AI permission)' : `Cloudflare answered ${res.status}`);
+    const j = await res.json();
+    const items = Array.isArray(j.result) ? j.result : Array.isArray(j.data) ? j.data : [];
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  const models = all.filter(m => !m.task?.name || m.task.name === 'Text Generation').map(normalizeModel).filter(Boolean);
+  return [...new Map(models.map(m => [m.id, m])).values()].sort((a, b) => (b.checksPerDay ?? -1) - (a.checksPerDay ?? -1));
+}
+// Cloudflare key -> { day (UTC), neurons, calls }. Kept in memory, so it starts at 0 after a restart.
+const usage = new Map();
+const utcDay = ms => new Date(ms).toISOString().slice(0, 10);
+export const usageOf = (key, now = Date.now()) => { const u = usage.get(key); return u && u.day === utcDay(now) ? u : { day: utcDay(now), neurons: 0, calls: 0 }; };
+function addUsage(key, n, now) {
+  const cur = usageOf(key, now);
+  usage.set(key, { day: cur.day, neurons: cur.neurons + (n || 0), calls: cur.calls + 1 });
+}
+
+function attemptsFor(settings, { prompt, image }) {
+  const cfModel = settings.cloudflareModel || DEFAULT_MODELS.cloudflare, gModel = settings.geminiModel || DEFAULT_MODELS.gemini, mModel = settings.mimoModel || DEFAULT_MODELS.mimo;
+  return [
+    ...keysOf(settings, 'cloudflare').map((key, i) => {
+      const [account, token] = key.split(':');
+      return {
+        provider: 'cloudflare', name: 'Cloudflare', label: `Cloudflare key ${i + 1}`, key, model: cfModel, timeout: 120000,
+        url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1/chat/completions`, headers: { Authorization: `Bearer ${token}` },
+        // The OpenAI-compatible endpoint. max_completion_tokens is always set: some models stop at 256 by default.
+        body: { model: cfModel, messages: [{ role: 'user', content: image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } }] : prompt }],
+          temperature: 0.1, max_completion_tokens: 6000, response_format: { type: 'json_object' } },
+        extract: j => j.choices?.[0]?.message?.content, sawImage: Boolean(image),
+      };
+    }),
     ...keysOf(settings, 'gemini').map((key, i) => ({
-      name: 'Gemini', label: `Gemini key ${i + 1}`, key, model: gModel, timeout: 60000,
+      provider: 'gemini', name: 'Gemini', label: `Gemini key ${i + 1}`, key, model: gModel, timeout: 60000,
       url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gModel)}:generateContent`, headers: { 'x-goog-api-key': key },
       body: { contents: [{ parts: [{ text: prompt }, ...(image ? [{ inline_data: { mime_type: image.mime, data: image.base64 } }] : [])] }],
         generationConfig: { temperature: 0.1, maxOutputTokens: 6000, responseMimeType: 'application/json' } },
       extract: j => j.candidates?.[0]?.content?.parts?.map(p => p.text || '').join(''), sawImage: Boolean(image),
     })),
     ...keysOf(settings, 'mimo').map((key, i) => ({
-      name: 'MiMo', label: `MiMo key ${i + 1}`, key, model: mModel, timeout: 90000,
+      provider: 'mimo', name: 'MiMo', label: `MiMo key ${i + 1}`, key, model: mModel, timeout: 90000,
       url: 'https://api.xiaomimimo.com/v1/chat/completions', headers: { 'api-key': key },
       body: { model: mModel, messages: [{ role: 'user', content: prompt }], temperature: 0.1,
         max_completion_tokens: 6000, response_format: { type: 'json_object' }, thinking: { type: 'disabled' } },
       extract: j => j.choices?.[0]?.message?.content, sawImage: false,
     })),
   ];
+}
+
+// Cloudflare's own error code from the body: 3036 = the free daily allowance is used up,
+// 3040 = out of capacity for a moment, 5035 = the model needs the paid plan, 5007/3042 = no such model.
+const cfCode = text => Number((/"code"\s*:\s*(\d{4})/.exec(text) || [])[1]) || null;
+function failureOf(a, status, text, now) {
+  const code = a.provider === 'cloudflare' ? cfCode(text) : null;
+  let why = status === 429 ? 'rate limited' : [400, 401, 403].includes(status) ? 'key refused' : `HTTP ${status}`;
+  let until = REST[status] ? now + REST[status] : null;
+  if (code === 3036 || (a.provider === 'cloudflare' && status === 429 && /neuron|daily/i.test(text))) { why = 'daily free allowance used up'; until = nextUtcMidnight(now); }
+  else if (code === 3040) { why = 'Cloudflare busy'; until = now + 60000; }
+  else if (code === 5035) why = 'this model needs the paid plan';
+  else if (code === 5007 || code === 3042) why = 'model not found';
+  else if (/JSON Mode couldn.t be met/i.test(text)) { why = 'couldn\'t answer in JSON'; until = null; }
+  return { why, until, code };
+}
+
+export async function callModel(settings, { prompt, image }, fetcher = fetch, clock = Date.now, retryDelay = 2000) {
+  const attempts = attemptsFor(settings, { prompt, image });
   const failures = [];
   // Resting keys go last rather than being skipped, so a single key is still tried.
   const order = [...attempts.filter(a => !(resting.get(a.key)?.until > clock())), ...attempts.filter(a => resting.get(a.key)?.until > clock())];
@@ -47,17 +173,19 @@ export async function callModel(settings, { prompt, image }, fetcher = fetch, cl
       // 500/503 is the provider being busy for a moment (seen on Gemini 2026-11-23): retry twice.
       for (let n = 1; n <= 2 && (res.status === 500 || res.status === 503); n++) { await new Promise(r => setTimeout(r, retryDelay * n)); res = await send(); }
       if (!res.ok) {
-        const why = res.status === 429 ? 'rate limited' : [400, 401, 403].includes(res.status) ? 'key refused' : `HTTP ${res.status}`;
-        if (REST[res.status]) resting.set(a.key, { until: clock() + REST[res.status], reason: why });
-        keyStatus.set(a.key, { ok: false, at: clock(), error: `${why} (HTTP ${res.status})` });
+        const { why, until, code } = failureOf(a, res.status, await res.text().catch(() => ''), clock());
+        if (until) resting.set(a.key, { until, reason: why });
+        keyStatus.set(a.key, { ok: false, at: clock(), error: `${why} (HTTP ${res.status}${code ? `, code ${code}` : ''})`, until });
         failures.push(`${a.label}: ${why}`);
         continue;
       }
-      const parsed = parseJson(a.extract(await res.json()));
+      const j = await res.json();
+      if (a.provider === 'cloudflare') addUsage(a.key, neuronsFor(a.model, j.usage), clock());
+      const parsed = parseJson(a.extract(j));
       if (parsed) {
         resting.delete(a.key);
         keyStatus.set(a.key, { ok: true, at: clock(), error: null });
-        return { engine: `${a.name} (${a.model})`, key: a.label, sawImage: a.sawImage, result: parsed, failures };
+        return { engine: `${a.name} (${a.model.replace(/^@\w+\/[^/]+\//, '')})`, provider: a.provider, key: a.label, sawImage: a.sawImage, result: parsed, failures };
       }
       failures.push(`${a.label}: unreadable answer`);
     } catch (e) {
@@ -69,17 +197,25 @@ export async function callModel(settings, { prompt, image }, fetcher = fetch, cl
   err.failures = failures;
   throw err;
 }
-const parseJson = t => { try { return JSON.parse(String(t || '').replace(/^```(json)?\s*|\s*```$/g, '')); } catch { return null; } };
+// Code fences and a reasoning model's preamble are cut away: the answer is the outermost {...}.
+export function parseJson(t) {
+  const s = String(t || '').replace(/^```(json)?\s*|\s*```$/g, '');
+  try { return JSON.parse(s); } catch { /* look for the object inside */ }
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(s.slice(a, b + 1)); } catch { return null; }
+}
 
 const guideBlock = (rules, keys) => keys.map(k => `=== ${GUIDES.find(g => g.key === k).title} ===\n${rules.text[k]}`).join('\n\n');
 // headline.source-only has its own fact-check step (factCheck below), so the big review leaves it out.
 const ruleList = stage => aiRules(stage).filter(r => r.id !== 'headline.source-only').map(r => `- ${r.id}: ${r.title} (guide line: "${r.quote}")`).join('\n');
+const HEADLINE_RULES = 'sentence case, under 150 characters, no hyphens or dashes except in ages and numbers ("2-year-old") or names like AR-15, single quotes for quotes, no colon joining two headlines, no bad or drug words, "SA" for sexual assault, hedge anything unproven';
 
-// Headline against source, claim by claim, as its own small task (settings.factModel). It
-// leans towards "supported": a phrase the source puts in quote marks while reporting what a
-// person said or posted is that person's words, even without "she said" next to it. Reading it
-// as the outlet's own words was a wrong call on a real pitch (Melania Trump's "visual
-// portraits", which she did post), 2026-11-23. Findings are only ever "check", never "problem".
+// Headline against source, claim by claim, as its own small task. It leans towards
+// "supported": a phrase the source puts in quote marks while reporting what a person said or
+// posted is that person's words, even without "she said" next to it. Reading it as the
+// outlet's own words was a wrong call on a real pitch (Melania Trump's "visual portraits",
+// which she did post), 2026-11-23. Findings are only ever "check", never "problem".
 export const DEFAULT_FACT_MODEL = 'gemini-3.6-flash';
 export function factPrompt(title, sources) {
   return `Fact-check a news headline against its source. Split the headline into its separate claims (who did what, numbers, quotes, who said something, cause and effect). For each claim, find the sentence in the source that supports it.
@@ -88,12 +224,13 @@ Rules:
 - A claim is supported if the source says the same thing in other words. Don't mark something unsupported because of wording, emphasis or small details the headline leaves out.
 - Mark unsupported only what the source plainly contradicts or doesn't contain: a different number ("more than 12,000" vs "12,000"), a different person, an event the source doesn't describe, or something the source only alleges stated as proven fact.
 - If you aren't sure, mark it supported.
+- If any claim is unsupported, also write the whole headline again so it only says what the source shows (${HEADLINE_RULES}).
 
 Headline: ${title}
 
 ${sources.map(s => `Source (${s.author || s.url}):\n${s.text}`).join('\n\n')}
 
-Answer with JSON only: {"claims":[{"claim":"<words copied from the headline>","supported":true|false,"source":"<the supporting sentence copied from the source, or empty>","why":"<one short sentence>"}]}`;
+Answer with JSON only: {"claims":[{"claim":"<words copied from the headline>","supported":true|false,"source":"<the supporting sentence copied from the source, or empty>","why":"<one short sentence>"}],"fixedHeadline":"<the rewritten headline, or empty if every claim is supported>"}`;
 }
 const words = t => norm(t).split(' ').filter(w => w.length > 2);
 export async function factCheck(settings, title, sources, fetcher = fetch) {
@@ -102,20 +239,22 @@ export async function factCheck(settings, title, sources, fetcher = fetch) {
   // (2026-11-23). Videos' spoken words aren't readable at all.
   const usable = sources.filter(s => String(s.text || '').trim().length >= 600);
   if (!usable.length) return { findings: [], note: 'The source text couldn\'t be read in full (a video, a blocked site or a paywall), so the headline wasn\'t fact-checked' };
-  const prompt = factPrompt(title, usable), model = settings.factModel || DEFAULT_FACT_MODEL;
-  // No fallback to a weaker model: Flash-Lite flagged claims against sources it couldn't fully
-  // see. The free tier of Gemini 3.6 Flash allows 20 requests a day per key project (2026-11-23).
-  const r = await callModel({ ...settings, geminiModel: model }, { prompt }, fetcher);
-  const fallback = '';
+  // A stronger model than the full review on every provider: Flash-Lite flagged claims against
+  // sources it couldn't fully see (2026-11-23).
+  const r = await callModel({ ...settings, cloudflareModel: settings.cloudflareFactModel || DEFAULT_MODELS.cloudflareFact, geminiModel: settings.factModel || DEFAULT_FACT_MODEL },
+    { prompt: factPrompt(title, usable) }, fetcher);
   const head = new Set(words(title));
+  const fixed = String(r.result?.fixedHeadline || '').trim();
   const findings = (Array.isArray(r.result?.claims) ? r.result.claims : [])
     .filter(c => c && c.supported === false && words(c.claim).filter(w => head.has(w)).length >= Math.min(3, words(c.claim).length))
-    .map(c => ({ rule: 'headline.source-only', severity: 'check', evidence: clip(c.claim, 300), note: clip(c.why || 'The source doesn\'t show this.', 300), by: 'ai' }));
-  return { findings: findings.slice(0, 4), engine: r.engine, note: fallback || undefined };
+    .map(c => ({ rule: 'headline.source-only', severity: 'check', evidence: clip(c.claim, 300), note: clip(c.why || 'The source doesn\'t show this.', 300), by: 'ai',
+      ...(fixed && norm(fixed) !== norm(title) ? { fix: clip(fixed, 300) } : {}) }));
+  return { findings: findings.slice(0, 4), engine: r.engine };
 }
-const SHAPE = `Answer with JSON only: {"findings":[{"rule":"<rule id from the list>","severity":"problem"|"check","evidence":"<exact words copied from the material>","note":"<one short sentence: what is wrong and what the guide wants>"}]}
+const SHAPE = `Answer with JSON only: {"findings":[{"rule":"<rule id from the list>","severity":"problem"|"check","evidence":"<exact words copied from the material>","note":"<one short sentence: what is wrong and what the guide wants>","fix":"<the evidence rewritten so it follows the guide, written out in full and ready to paste, or empty if the fix isn't a rewrite>"}]}
 "problem" = clearly breaks the rule. "check" = likely breaks it, an editor should look. Report nothing you are unsure is a real issue; an empty list is a good answer.
-Evidence must be copied exactly from the material (the pitch, the article, the source text or an embed), except for image rules, where you describe what you see.`;
+Evidence must be copied exactly from the material (the pitch, the article, the source text or an embed), except for image rules, where you describe what you see.
+The fix is the corrected text itself, not an instruction: never "Rewrite this to..." or "Consider...". Keep the facts of the original and add none.`;
 
 export function pitchPrompt(rules, p) {
   return `You are a senior editor checking a writer's pitch for a syndicated news site (${p.site}). Judge it ONLY against the guides below. Do not apply any rule that isn't in them, and do not report duplicates (another tool does that).
@@ -169,14 +308,18 @@ ${a.sources.map(s => `- ${s.url}${s.author ? ` (by ${s.author})` : ''}: ${s.text
 ${SHAPE}`;
 }
 
+// A fix is only worth showing if it's real text that differs from what was found.
+const cleanFix = (fix, evidence) => { const t = clip(String(fix || '').trim().replace(/^["“]|["”]$/g, ''), 1200); return t && norm(t) !== norm(evidence) && !/^(rewrite|consider|change|replace|remove|add|make sure)\b/i.test(t) ? t : ''; };
+
 // Keeps findings that use a known rule for this stage and quote real material.
 export function vetFindings(result, stage, material) {
   const allowed = new Set(aiRules(stage).map(r => r.id));
   const hay = norm(material);
   const list = Array.isArray(result?.findings) ? result.findings : [];
-  return list.filter(x => x && allowed.has(x.rule)).map(x => ({
-    rule: x.rule, severity: x.severity === 'problem' ? 'problem' : 'check', evidence: clip(String(x.evidence || ''), 400), note: clip(String(x.note || ''), 300), by: 'ai',
-  })).filter(x => x.note && (x.rule.startsWith('image.') ? true : x.evidence && hay.includes(norm(x.evidence).slice(0, 120))))
+  return list.filter(x => x && allowed.has(x.rule)).map(x => {
+    const evidence = clip(String(x.evidence || ''), 400), fix = cleanFix(x.fix, evidence);
+    return { rule: x.rule, severity: x.severity === 'problem' ? 'problem' : 'check', evidence, note: clip(String(x.note || ''), 300), by: 'ai', ...(fix ? { fix } : {}) };
+  }).filter(x => x.note && (x.rule.startsWith('image.') ? true : x.evidence && hay.includes(norm(x.evidence).slice(0, 120))))
     .filter((x, i, all) => all.findIndex(y => y.rule === x.rule && norm(y.evidence) === norm(x.evidence)) === i).slice(0, 15);
 }
 
@@ -202,6 +345,42 @@ export function applyVerdicts(findings, result) {
     const n = notes.find(x => Number(x?.i) === i);
     if (!n || n.keep !== true) return [];
     return [{ ...f, severity: n.severity === 'problem' ? 'problem' : 'check' }];
+  });
+}
+
+// Suggested fixes for the code's findings, in one call per check. Only rules whose evidence is
+// text that can be rewritten; "No tags" or "1280 x 720" have nothing to rewrite.
+export const FIXABLE = new Set(['headline.case', 'headline.length', 'headline.dashes', 'headline.quotes', 'headline.colon', 'headline.bad-words', 'headline.sa',
+  'format.openers', 'format.however', 'format.h2', 'format.five-lines', 'format.dates', 'format.source-link-text', 'value.apparently',
+  'links.anchor-length', 'links.click-here', 'seo.title', 'seo.format', 'seo.case', 'seo.question', 'image.credit']);
+const WHAT = {
+  headline: 'Rewrite the whole headline', 'format.openers': 'Rewrite the sentence', 'format.however': 'Rewrite the sentence so the paragraph doesn\'t start with "However"',
+  'format.h2': 'Rewrite the H2', 'format.five-lines': 'Split the paragraph into two paragraphs, separated by a blank line, without changing the words',
+  'format.dates': 'Rewrite the words without the date', 'format.source-link-text': 'Give only the source\'s name, which is all that should be linked',
+  'value.apparently': 'Rewrite the sentence without "apparently"', 'links.anchor-length': 'Give new link text of 3 to 5 words from the same sentence that describes what happens in the linked story',
+  'links.click-here': 'Give new link text of 3 to 5 words that describes the linked story', seo: 'Write the SEO title: a short sentence-case sentence someone would type into Google, no site name, pipe or colon',
+  'image.credit': 'Rewrite the credit so it starts with "Image by"',
+};
+const whatFor = rule => WHAT[rule] || WHAT[rule.split('.')[0]] || 'Rewrite it';
+export const needsFix = f => FIXABLE.has(f.rule) && !f.fix && f.evidence && !/^No /.test(f.evidence);
+export function fixPrompt(findings, ctx) {
+  return `You are a copy editor on a syndicated news site (${ctx.site}). For each issue below, write the corrected text itself, ready to paste. Never write an instruction ("Rewrite...", "Consider..."). Keep every fact and name of the original and add nothing new.
+Every headline must follow all of these at once: ${HEADLINE_RULES}.
+
+Headline: ${ctx.title}${ctx.targets?.length ? `\nInterlinked stories:\n${ctx.targets.map(t => `- ${t.url}: "${t.title}"`).join('\n')}` : ''}
+
+${findings.map((f, i) => `Issue ${i}: ${RULES[f.rule]?.title}. Guide line: "${RULES[f.rule]?.quote}"
+Found: ${f.evidence}${f.note ? `\nWhy: ${f.note}` : ''}
+Task: ${whatFor(f.rule)}.`).join('\n\n')}
+
+Answer with JSON only: {"fixes":[{"i":<issue number>,"fix":"<the corrected text>"}]}`;
+}
+export function applyFixes(findings, targets, result) {
+  const fixes = Array.isArray(result?.fixes) ? result.fixes : [];
+  return findings.map(f => {
+    const i = targets.indexOf(f);
+    const fix = i < 0 ? '' : cleanFix(fixes.find(x => Number(x?.i) === i)?.fix, f.evidence.replace(/^"|"$/g, ''));
+    return fix ? { ...f, fix } : f;
   });
 }
 

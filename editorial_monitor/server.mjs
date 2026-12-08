@@ -11,7 +11,8 @@ import { createMonitor } from './src/monitor.mjs';
 import { createBridge } from './src/alerts.mjs';
 import { RULES } from './src/catalog.mjs';
 import { SITES } from './src/sites.mjs';
-import { callModel, keysOf, keyStatus } from './src/ai.mjs';
+import { callModel, keysOf, keyStatus, hasAI, PROVIDERS, PROVIDER_NAME, listCloudflareModels, CHECK_TOKENS } from './src/ai.mjs';
+import { verdictOf, applyIgnores, findingKey, visible } from './src/checks.mjs';
 
 const DATA = process.env.DATA_DIR || '/data';
 const PORT = Number(process.env.PORT || 8099);
@@ -20,7 +21,8 @@ const ALLOWED = new Set(['172.30.32.2', '127.0.0.1', '::1']);
 const WWW = fileURLToPath(new URL('./www/', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
-const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
+// JSON.parse(null) is null, not an error: a check that hasn't run yet has no findings.
+const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } };
 
 await mkdir(DATA, { recursive: true });
 const db = openDb(DATA);
@@ -31,7 +33,10 @@ const supervisor = process.env.SUPERVISOR_TOKEN ? async path => {
   return res.ok ? (await res.json()).data : null;
 } : null;
 const bridge = createBridge({ settings, supervisor });
-const monitor = createMonitor({ db, settings, rules, bridge });
+// Home Assistant's time zone, for the daily digest's hour.
+let timezone = process.env.TZ || 'UTC';
+if (supervisor) supervisor('/info').then(i => { if (i?.timezone) timezone = i.timezone; }).catch(() => {});
+const monitor = createMonitor({ db, settings, rules, bridge, timezone: () => timezone });
 
 const q = (sql, ...a) => db.prepare(sql).all(...a);
 const one = (sql, ...a) => db.prepare(sql).get(...a);
@@ -39,10 +44,17 @@ const one = (sql, ...a) => db.prepare(sql).get(...a);
 const checkRow = r => r && ({
   id: r.id, kind: r.kind, status: r.status, verdict: r.verdict, dismissed: Boolean(r.dismissed), error: r.error,
   created: r.created, finishedAt: r.finished_at, nextTry: r.next_try, sourcesAlerted: r.sources_alerted,
-  findings: parse(r.findings, []), info: parse(r.info, {}),
+  findings: parse(r.findings, []), info: parse(r.info, {}), diff: diffOf(parse(r.prev_findings, null), parse(r.findings, [])),
   card: { key: r.card_key, site: r.site, title: r.title, writer: r.writer, list: r.col_label, url: r.url, created: r.c_created, editUrl: r.edit_url, publishUrl: r.publish_url,
     description: r.description, sources: parse(r.sources, []) },
 });
+// After a recheck: which of the last result's findings are gone, and which are new.
+function diffOf(prev, now) {
+  if (!prev) return null;
+  // A finding hidden since ("Not an issue") wasn't fixed, so hidden ones still count as present.
+  const before = new Set(prev.map(findingKey)), after = new Set(now.map(findingKey));
+  return { fixed: visible(prev).filter(f => !after.has(findingKey(f))).map(f => ({ rule: f.rule, evidence: f.evidence })), added: visible(now).map(findingKey).filter(k => !before.has(k)) };
+}
 const JOIN = `SELECT k.*, c.site, c.title, c.writer, c.col_label, c.url, c.created AS c_created, c.edit_url, c.publish_url, c.description, c.sources FROM checks k JOIN cards c ON c.key = k.card_key`;
 
 function state() {
@@ -56,7 +68,7 @@ function state() {
   const s = settings.get();
   return {
     version: VERSION, now, startedAt: monitor.startedAt, health: monitor.health, sourcesMinutes: s.sourcesMinutes,
-    setup: { board: Boolean(s.boardUrl && s.boardToken), ai: keysOf(s, 'gemini').length + keysOf(s, 'mimo').length > 0, whatsapp: Boolean(s.bridgeToken && s.whatsappTo), sendWhatsApp: s.sendWhatsApp },
+    setup: { board: Boolean(s.boardUrl && s.boardToken), ai: hasAI(s), whatsapp: Boolean(s.bridgeToken && s.whatsappTo), sendWhatsApp: s.sendWhatsApp },
     sites: SITES.map(x => ({ id: x.id, label: x.label, name: x.name, enabled: s.sites[x.id]?.enabled !== false })),
     needs, waitingSources, waitingPublish, running, today, recentClear,
   };
@@ -76,16 +88,33 @@ function list(url) {
 }
 
 function writers() {
-  const rows = q(`${JOIN} WHERE k.status = 'done' AND k.finished_at > ?`, Date.now() - 30 * 86400000);
+  const rows = q(`${JOIN} WHERE k.status = 'done' AND k.finished_at > ? ORDER BY k.finished_at DESC`, Date.now() - 30 * 86400000);
   const by = {};
   for (const r of rows) {
-    const w = by[r.writer || 'Unknown'] ||= { writer: r.writer || 'Unknown', checks: 0, problems: 0, clear: 0, rules: {}, sites: new Set() };
+    const w = by[r.writer || 'Unknown'] ||= { writer: r.writer || 'Unknown', checks: 0, problems: 0, clear: 0, rules: {}, examples: {}, sites: new Set() };
     w.checks++; w.sites.add(r.site);
     if (r.verdict === 'problem') w.problems++;
     if (r.verdict === 'clear') w.clear++;
-    for (const f of parse(r.findings, [])) w.rules[f.rule] = (w.rules[f.rule] || 0) + 1;
+    for (const f of visible(parse(r.findings, []))) {
+      w.rules[f.rule] = (w.rules[f.rule] || 0) + 1;
+      // The newest example of each issue (rows are newest first), or the newest one with a fix.
+      if (!w.examples[f.rule] || (!w.examples[f.rule].fix && f.fix)) w.examples[f.rule] = { evidence: f.evidence, fix: f.fix || '' };
+    }
   }
   return Object.values(by).map(w => ({ ...w, sites: [...w.sites], top: Object.entries(w.rules).sort((a, b) => b[1] - a[1]).slice(0, 5) })).sort((a, b) => b.problems - a.problems || b.checks - a.checks);
+}
+
+// Cloudflare's text models for the picker, read with the first Cloudflare key and kept for 6 hours.
+let cfModels = null;
+async function cloudflareModels(refresh) {
+  const key = keysOf(settings.get(), 'cloudflare')[0];
+  if (!key) return { models: [], error: 'Add a Cloudflare key to see its models.' };
+  if (!refresh && cfModels?.key === key && Date.now() - cfModels.at < 6 * 3600000) return cfModels.out;
+  try {
+    const out = { models: await listCloudflareModels(key), at: Date.now(), perCheckTokens: CHECK_TOKENS };
+    cfModels = { key, at: Date.now(), out };
+    return out;
+  } catch (e) { return { models: cfModels?.out.models || [], error: e.message }; }
 }
 
 async function body(req) {
@@ -94,7 +123,37 @@ async function body(req) {
   try { return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
 }
 
+// Saves a check's findings after some were hidden or shown again, with the verdict that follows.
+function saveFindings(id, findings) { db.prepare('UPDATE checks SET findings = ?, verdict = ? WHERE id = ?').run(JSON.stringify(findings), verdictOf(findings), id); }
+// A new "Never flag this again" entry also clears it from the checks still open on the Desk.
+function reapplyIgnore(ignore) {
+  for (const r of q(`SELECT id, findings FROM checks WHERE status = 'done' AND findings LIKE ? AND finished_at > ?`, `%"rule":"${ignore.rule}"%`, Date.now() - 14 * 86400000)) {
+    const fs = parse(r.findings, []);
+    const out = fs.map(f => { if (f.hidden || f.rule !== ignore.rule) return f; const kept = applyIgnores([f], [ignore]); return kept.length ? kept[0] : { ...f, hidden: 'ignored' }; });
+    if (JSON.stringify(out) !== r.findings) saveFindings(r.id, out);
+  }
+}
+
 async function api(req, url) {
+  const fm = url.pathname.match(/^\/api\/check\/(\d+)\/finding\/(\d+)\/(hide|unhide)$/);
+  if (fm && req.method === 'POST') {
+    const row = one('SELECT id, findings FROM checks WHERE id = ?', Number(fm[1]));
+    const fs = parse(row?.findings, []), f = fs[Number(fm[2])];
+    if (!f) throw Object.assign(new Error('Not found'), { status: 404 });
+    if (fm[3] === 'unhide') { delete f.hidden; saveFindings(row.id, fs); return { ok: true }; }
+    const b = await body(req);
+    const text = String(b.text || '').trim();
+    if (b.forever && text) {
+      if (text.length > 300) throw Object.assign(new Error('Keep it under 300 characters'), { status: 400 });
+      const ignore = { rule: f.rule, text, at: Date.now() };
+      settings.save({ ignores: [...settings.get().ignores.filter(x => !(x.rule === ignore.rule && x.text.toLowerCase() === text.toLowerCase())), ignore] });
+      logEvent(db, 'info', `Won't flag "${text}" for ${RULES[f.rule]?.title || f.rule} again`);
+      reapplyIgnore(ignore);
+      return { ok: true };
+    }
+    f.hidden = 'once'; saveFindings(row.id, fs);
+    return { ok: true };
+  }
   const m = url.pathname.match(/^\/api\/check\/(\d+)(?:\/(\w+))?$/);
   if (req.method === 'GET' && url.pathname === '/api/state') return state();
   if (req.method === 'GET' && url.pathname === '/api/checks') return { checks: list(url) };
@@ -118,7 +177,7 @@ async function api(req, url) {
     return { status: rules.status(), guides: GUIDES.map(g => ({ ...g, url: docUrl(g.key), text: rules.text[g.key] })), rules: Object.entries(RULES).map(([id, r]) => ({ id, ...r })) };
   }
   if (req.method === 'POST' && url.pathname === '/api/rules/refresh') return rules.refresh();
-  if (req.method === 'GET' && url.pathname === '/api/settings') return { settings: settings.public(keyStatus), sites: SITES };
+  if (req.method === 'GET' && url.pathname === '/api/settings') return { settings: settings.public(keyStatus), sites: SITES, timezone };
   if (req.method === 'POST' && url.pathname === '/api/settings') {
     const { clean, errors } = validateSettings(await body(req));
     if (Object.keys(errors).length) throw Object.assign(new Error('Some settings are not valid'), { status: 400, errors });
@@ -133,14 +192,26 @@ async function api(req, url) {
     await bridge.send('*Editorial Monitor*\nTest message: WhatsApp alerts are working.', `test:${Date.now()}`);
     return { ok: true };
   }
+  if (req.method === 'POST' && url.pathname === '/api/test/digest') { await monitor.sendDigest(); return { ok: true }; }
+  if (req.method === 'GET' && url.pathname === '/api/cloudflare/models') return cloudflareModels(url.searchParams.get('refresh') === '1');
+  if (req.method === 'POST' && url.pathname === '/api/cloudflare/try') {
+    // One tiny request with the first Cloudflare key, so a paid-only or missing model shows up before it's saved.
+    const model = String((await body(req)).model || '');
+    const key = keysOf(settings.get(), 'cloudflare')[0];
+    if (!/^@(cf|hf)\/[\w.\/-]{3,100}$/.test(model)) throw Object.assign(new Error('Not a Cloudflare model name'), { status: 400 });
+    if (!key) throw Object.assign(new Error('Add a Cloudflare key first'), { status: 400 });
+    try { const r = await callModel({ cloudflareKeys: [key], cloudflareModel: model }, { prompt: 'Answer with JSON only: {"ok":true}' }); return { ok: true, engine: r.engine }; }
+    catch (e) { return { ok: false, error: (e.failures || [e.message]).join('; ').replace(/^\w+ key \d+: /, '') }; }
+  }
   if (req.method === 'POST' && url.pathname === '/api/test/ai') {
     // Each key on its own, so a bad one shows up even when another works.
-    const s = settings.get(), results = [];
-    for (const p of ['gemini', 'mimo']) for (const [i, key] of keysOf(s, p).entries()) {
-      try { const r = await callModel({ ...s, geminiKeys: p === 'gemini' ? [key] : [], mimoKeys: p === 'mimo' ? [key] : [], geminiKey: '', mimoKey: '' }, { prompt: 'Answer with JSON only: {"ok":true}' }); results.push({ key: `${p === 'gemini' ? 'Gemini' : 'MiMo'} key ${i + 1}`, ok: true, engine: r.engine }); }
-      catch (e) { results.push({ key: `${p === 'gemini' ? 'Gemini' : 'MiMo'} key ${i + 1}`, ok: false, error: (e.failures || [e.message]).join('; ') }); }
+    const s = settings.get(), results = [], only = Object.fromEntries(PROVIDERS.map(p => [`${p}Keys`, []]));
+    for (const p of PROVIDERS) for (const [i, key] of keysOf(s, p).entries()) {
+      const label = `${PROVIDER_NAME[p]} key ${i + 1}`;
+      try { const r = await callModel({ ...s, ...only, [`${p}Keys`]: [key], geminiKey: '', mimoKey: '' }, { prompt: 'Answer with JSON only: {"ok":true}' }); results.push({ key: label, ok: true, engine: r.engine }); }
+      catch (e) { results.push({ key: label, ok: false, error: (e.failures || [e.message]).join('; ').replace(/^\w+ key \d+: /, '') }); }
     }
-    if (!results.length) throw Object.assign(new Error('Add a Gemini or MiMo key first'), { status: 400 });
+    if (!results.length) throw Object.assign(new Error('Add a Cloudflare, Gemini or MiMo key first'), { status: 400 });
     return { ok: results.some(r => r.ok), results };
   }
   throw Object.assign(new Error('Not found'), { status: 404 });

@@ -9,11 +9,11 @@
 // findings never send twice.
 import { createHash } from 'node:crypto';
 import { SITES, withSettings } from './sites.mjs';
-import { pitchChecks, articleChecks } from './checks.mjs';
+import { pitchChecks, articleChecks, applyIgnores, verdictOf } from './checks.mjs';
 import { fetchPost, linkTargets } from './wp.mjs';
 import { readSource, readEmbeds } from './sources.mjs';
-import { callModel, pitchPrompt, articlePrompt, vetFindings, verifyPrompt, applyVerdicts, keysOf, factCheck } from './ai.mjs';
-import { checkMessage, noSourcesMessage } from './alerts.mjs';
+import { callModel, pitchPrompt, articlePrompt, vetFindings, verifyPrompt, applyVerdicts, hasAI, factCheck, fixPrompt, applyFixes, needsFix, keysOf, usageOf, FREE_NEURONS } from './ai.mjs';
+import { checkMessage, noSourcesMessage, digestMessage } from './alerts.mjs';
 import { logEvent } from './store.mjs';
 import { articleBlocks, decode, clip, stripTags, links, hostOf } from './text.mjs';
 import { UA } from './wp.mjs';
@@ -23,7 +23,7 @@ const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const PITCH_COLS = ['pitched', 'writing'], PITCH_STAGES = ['pitch', 'progress'];
 const ARTICLE_POLL = 5 * MIN, ARTICLE_GIVE_UP = 5 * DAY;
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16);
-const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
+const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } };
 
 // Paragraph HTML as text the AI can read: links as [text](url), italics as _text_.
 const htmlish = html => decode(String(html || '')
@@ -31,7 +31,7 @@ const htmlish = html => decode(String(html || '')
   .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, '_$2_').replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
   .replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 
-export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, web = webFetch, clock = Date.now }) {
+export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, web = webFetch, clock = Date.now, timezone = () => 'UTC' }) {
   const startedAt = clock();
   const health = { board: {}, ai: { ok: null, at: null, error: null, engine: null }, wp: {}, lastTick: null, ticking: false, whatsapp: { ok: null, at: null, error: null } };
   const q = (sql, ...a) => db.prepare(sql).all(...a);
@@ -128,12 +128,11 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     return notify(check.kind, card.key, checkMessage(card, check, wanted, extra), key);
   }
 
-  const verdictOf = fs => (fs.some(f => f.severity === 'problem') ? 'problem' : fs.length ? 'check' : 'clear');
   const cardOf = key => { const c = one('SELECT * FROM cards WHERE key = ?', key); return c && { ...c, sources: parse(c.sources, []) }; };
 
   async function ai(stage, prompt, material, image) {
     const s = settings.get();
-    if (!keysOf(s, 'gemini').length && !keysOf(s, 'mimo').length) return { findings: [], engine: null, note: 'AI keys not set, so only code checks ran' };
+    if (!hasAI(s)) return { findings: [], engine: null, note: 'AI keys not set, so only code checks ran' };
     try {
       const r = await callModel(s, { prompt, image }, fetcher);
       Object.assign(health.ai, { ok: true, at: clock(), error: r.failures.length ? r.failures.join('; ') : null, engine: r.engine });
@@ -154,9 +153,21 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
   // The headline fact check; if it can't run, the rest of the check still counts.
   async function fact(title, sources) {
     const s = settings.get();
-    if (!keysOf(s, 'gemini').length && !keysOf(s, 'mimo').length) return { findings: [] };
+    if (!hasAI(s)) return { findings: [] };
     try { return await factCheck(s, title, sources, fetcher); }
     catch (e) { return { findings: [], note: `Headline fact check didn't run (${clip(e.message, 120)})` }; }
+  }
+
+  // The editor's "Never flag this again" list, then a suggested fix for each code finding that
+  // is text to rewrite (the AI's own findings bring theirs). If the fix call fails, the check
+  // still counts without fixes.
+  async function polish(findings, ctx) {
+    const s = settings.get();
+    const kept = applyIgnores(findings, s.ignores);
+    const todo = kept.filter(needsFix).slice(0, 15);
+    if (!s.suggestFixes || !todo.length || !hasAI(s)) return kept;
+    try { return applyFixes(kept, todo, (await callModel(s, { prompt: fixPrompt(todo, ctx) }, fetcher)).result); }
+    catch (e) { log('error', `Suggested fixes didn't run: ${clip(e.message, 200)}`); return kept; }
   }
 
   async function runPitch(check) {
@@ -169,7 +180,7 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     const material = [card.title, card.description, ...card.sources, ...sourceInfo.map(x => `${x.author} ${x.text}`)].join('\n');
     const a = await ai('pitch', pitchPrompt(rules, input), material);
     const fc = await fact(card.title, sourceInfo);
-    const findings = [...code, ...a.findings, ...fc.findings];
+    const findings = await polish([...code, ...a.findings, ...fc.findings], { site: site.name, title: card.title });
     const info = { engine: a.engine, factEngine: fc.engine || null, aiNote: [a.note, fc.note].filter(Boolean).join('. ') || null, sources: sourceInfo };
     finish(check, findings, info);
     await alertFor(one('SELECT * FROM checks WHERE id = ?', check.id), card, findings);
@@ -228,19 +239,22 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
       sources: [...embedTexts, ...sourceTexts], targets,
     }), material, image);
     const fc = await fact(post.title, [...embedTexts, ...sourceTexts]);
-    const findings = [...code, ...a.findings, ...fc.findings];
+    const findings = await polish([...code, ...a.findings, ...fc.findings], { site: site.name, title: post.title, targets });
     const info = {
       engine: a.engine, factEngine: fc.engine || null,
       aiNote: [a.note || (image && !a.sawImage ? 'The fallback model can\'t see images, so the image wasn\'t looked at' : null), fc.note].filter(Boolean).join('. ') || null,
       link: post.link, title: post.title, seoTitle: post.seoTitle, published: post.date, image: post.image, tags: post.tags, categories: post.categories, stats, embeds: embedTexts,
+      body: blocks.map(b => (b.type === 'embed' || b.type === 'bare-link' ? { type: 'embed', url: b.url, provider: b.provider } : { type: b.type, text: clip(b.text, 4000) })).slice(0, 80),
     };
     finish(check, findings, info);
     await alertFor(one('SELECT * FROM checks WHERE id = ?', check.id), card, findings, { link: post.link });
   }
 
   function finish(check, findings, info) {
-    run(`UPDATE checks SET status = 'done', verdict = ?, findings = ?, info = ?, error = NULL, finished_at = ?, attempts = attempts + 1 WHERE id = ?`,
-      verdictOf(findings), JSON.stringify(findings), JSON.stringify(info), clock(), check.id);
+    // A recheck keeps the last result, so the dashboard can show what was fixed and what's new.
+    const prev = check.findings ?? one('SELECT findings FROM checks WHERE id = ?', check.id)?.findings ?? null;
+    run(`UPDATE checks SET status = 'done', verdict = ?, findings = ?, info = ?, error = NULL, finished_at = ?, attempts = attempts + 1, prev_findings = COALESCE(?, prev_findings) WHERE id = ?`,
+      verdictOf(findings), JSON.stringify(findings), JSON.stringify(info), clock(), prev, check.id);
   }
 
   async function work(check) {
@@ -292,9 +306,47 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
         const r = await rules.refresh(fetcher);
         if (r.changed.length) log('info', `Rules updated: ${r.changed.join(', ')}`);
       }
+      await maybeDigest(clock());
       health.lastTick = clock();
     } finally { busy = false; health.ticking = false; }
   }
+
+  // Daily digest: one WhatsApp summary at the chosen hour, in Home Assistant's time zone.
+  const localNow = ms => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: timezone() || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+      .formatToParts(ms).map(x => [x.type, x.value]));
+    return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+  };
+  function digestData(now) {
+    const rows = q(`SELECT k.kind, k.verdict, k.findings, c.site, c.writer FROM checks k JOIN cards c ON c.key = k.card_key WHERE k.status = 'done' AND k.finished_at > ?`, now - DAY);
+    const rules = {}, writers = {}, sites = {};
+    for (const r of rows) {
+      const site = sites[r.site] ||= { pitch: 0, article: 0, problem: 0 };
+      site[r.kind]++;
+      if (r.verdict === 'problem') { site.problem++; writers[r.writer || 'Unknown'] = (writers[r.writer || 'Unknown'] || 0) + 1; }
+      for (const f of parse(r.findings, [])) if (!f.hidden) rules[f.rule] = (rules[f.rule] || 0) + 1;
+    }
+    const count = v => rows.filter(r => r.verdict === v).length;
+    const s = settings.get();
+    return {
+      total: rows.length, pitches: rows.filter(r => r.kind === 'pitch').length, articles: rows.filter(r => r.kind === 'article').length,
+      problem: count('problem'), check: count('check'), clear: count('clear'), sites,
+      open: one(`SELECT COUNT(*) AS n FROM checks WHERE status = 'done' AND verdict IN ('problem', 'check') AND dismissed = 0 AND finished_at > ?`, now - 3 * DAY).n,
+      topRules: Object.entries(rules).sort((a, b) => b[1] - a[1]).slice(0, 3),
+      topWriters: Object.entries(writers).sort((a, b) => b[1] - a[1]).slice(0, 3),
+      cloudflare: keysOf(s, 'cloudflare').map((k, i) => ({ i, neurons: usageOf(k, now).neurons, limit: FREE_NEURONS })),
+    };
+  }
+  async function maybeDigest(now) {
+    const s = settings.get();
+    if (!s.dailyDigest) return;
+    const { day, hour } = localNow(now);
+    if (hour !== s.digestHour) return;
+    const idem = `digest:${day}`;
+    if (one('SELECT 1 FROM messages WHERE idem = ?', idem)) return;
+    await notify('digest', null, digestMessage(digestData(now)), idem);
+  }
+  const sendDigest = () => notify('digest', null, digestMessage(digestData(clock())), `digest:manual:${clock()}`);
 
   function recheck(id) {
     const c = one('SELECT * FROM checks WHERE id = ?', id);
@@ -304,5 +356,5 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     return true;
   }
 
-  return { tick, recheck, health, startedAt, notify };
+  return { tick, recheck, health, startedAt, notify, sendDigest, digestData };
 }

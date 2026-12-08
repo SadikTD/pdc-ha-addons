@@ -3,7 +3,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_MODELS } from './ai.mjs';
+import { DEFAULT_MODELS, usageOf, FREE_NEURONS } from './ai.mjs';
+import { RULES } from './catalog.mjs';
 import { SITES } from './sites.mjs';
 
 export function openDb(dataDir) {
@@ -21,6 +22,9 @@ export function openDb(dataDir) {
     CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, card_key TEXT,
       text TEXT NOT NULL, status TEXT NOT NULL, error TEXT, idem TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);`);
+  // 1.1.0: the findings of the check before a recheck, to show what was fixed.
+  const cols = db.prepare('PRAGMA table_info(checks)').all().map(c => c.name);
+  if (!cols.includes('prev_findings')) db.exec('ALTER TABLE checks ADD COLUMN prev_findings TEXT');
   return db;
 }
 
@@ -32,21 +36,25 @@ export function logEvent(db, level, text) {
 
 export const DEFAULT_SETTINGS = {
   boardUrl: '', boardToken: '',
+  cloudflareKeys: [], cloudflareModel: DEFAULT_MODELS.cloudflare, cloudflareFactModel: DEFAULT_MODELS.cloudflareFact,
   geminiKeys: [], geminiModel: DEFAULT_MODELS.gemini, factModel: 'gemini-3.6-flash', mimoKeys: [], mimoModel: DEFAULT_MODELS.mimo,
   bridgeUrl: '', bridgeToken: '', whatsappTo: '',
   sendWhatsApp: true, alertProblems: true, alertChecks: true, alertHealth: true,
-  sourcesMinutes: 3, charsPerLine: 100, backfillMinutes: 30, checkImage: true, rulesAutoRefresh: false,
+  sourcesMinutes: 3, charsPerLine: 100, backfillMinutes: 30, checkImage: true, rulesAutoRefresh: false, suggestFixes: true,
+  dailyDigest: false, digestHour: 21,
+  // Wording the editor marked "Never flag this again": [{ rule, text, at }].
+  ignores: [],
   sites: Object.fromEntries(SITES.map(s => [s.id, { enabled: true, primaryCategory: s.primaryCategory }])),
 };
 export const SECRET = ['boardToken', 'bridgeToken'];
-export const KEY_LISTS = ['geminiKeys', 'mimoKeys'];
+export const KEY_LISTS = ['cloudflareKeys', 'geminiKeys', 'mimoKeys'];
 
 export function createSettings(dataDir) {
   const file = join(dataDir, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first start */ }
   // Older settings had one key per provider; it becomes the first of the list.
-  const lists = s => Object.fromEntries(['gemini', 'mimo'].map(p => [`${p}Keys`, [...new Set([...(s[`${p}Keys`] || []), s[`${p}Key`]].filter(Boolean))]]));
+  const lists = s => Object.fromEntries(['cloudflare', 'gemini', 'mimo'].map(p => [`${p}Keys`, [...new Set([...(s[`${p}Keys`] || []), s[`${p}Key`]].filter(Boolean))]]));
   const merge = s => ({ ...DEFAULT_SETTINGS, ...s, ...lists(s), geminiKey: undefined, mimoKey: undefined, sites: Object.fromEntries(SITES.map(x => [x.id, { ...DEFAULT_SETTINGS.sites[x.id], ...(s.sites?.[x.id] || {}) }])) });
   let current = merge(saved);
   return {
@@ -62,13 +70,15 @@ export function createSettings(dataDir) {
     // For the dashboard: secrets only say whether they're set.
     public: (status = new Map()) => Object.fromEntries(Object.entries(current).filter(([, v]) => v !== undefined).map(([k, v]) => [k,
       SECRET.includes(k) ? (v ? `set, ends ${String(v).slice(-4)}` : '')
-        : KEY_LISTS.includes(k) ? v.map((key, i) => ({ i, ends: key.slice(-4), ...(status.get(key) || {}) })) : v])),
+        : KEY_LISTS.includes(k) ? v.map((key, i) => ({ i, ends: key.slice(-4), ...(k === 'cloudflareKeys' ? { account: key.split(':')[0].slice(0, 6), usage: { ...usageOf(key), limit: FREE_NEURONS } } : {}), ...(status.get(key) || {}) })) : v])),
   };
 }
 
 const VALID = {
   boardUrl: v => v === '' || /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(v), bridgeUrl: v => v === '' || /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(v),
   whatsappTo: v => v === '' || /^\+[1-9]\d{7,14}$/.test(v), geminiModel: v => /^[\w.-]{3,60}$/.test(v), mimoModel: v => /^[\w.-]{3,60}$/.test(v), factModel: v => /^[\w.-]{3,60}$/.test(v),
+  cloudflareModel: v => /^@(cf|hf)\/[\w.\/-]{3,100}$/.test(v), cloudflareFactModel: v => /^@(cf|hf)\/[\w.\/-]{3,100}$/.test(v),
+  digestHour: v => Number.isInteger(v) && v >= 0 && v <= 23,
   sourcesMinutes: v => Number.isInteger(v) && v >= 1 && v <= 120, charsPerLine: v => Number.isInteger(v) && v >= 40 && v <= 200,
   backfillMinutes: v => Number.isInteger(v) && v >= 0 && v <= 1440,
 };
@@ -79,7 +89,10 @@ export function validateSettings(changes) {
     if (KEY_LISTS.includes(k)) {
       // { keep: [indexes of saved keys], add: [new keys] }; resolved against the saved list on save.
       const keep = Array.isArray(v?.keep) ? v.keep.filter(Number.isInteger) : null, add = Array.isArray(v?.add) ? v.add.map(x => String(x).trim()).filter(Boolean) : [];
-      if (!keep || add.length > 10 || add.some(x => x.length > 400 || /\s/.test(x))) errors[k] = 'Paste each whole key, with no spaces'; else clean[k] = { keep, add };
+      if (!keep || add.length > 10 || add.some(x => x.length > 400 || /\s/.test(x))) errors[k] = 'Paste each whole key, with no spaces';
+      // A Cloudflare key is the 32-character account ID and an API token.
+      else if (k === 'cloudflareKeys' && add.some(x => !/^[a-f0-9]{32}:[\w-]{20,200}$/i.test(x))) errors[k] = 'Needs the 32-character Account ID and the whole API token';
+      else clean[k] = { keep, add };
     } else if (SECRET.includes(k)) { if (typeof v === 'string' && v.length <= 400 && !/\s/.test(v)) clean[k] = v; else errors[k] = 'Paste the whole key, with no spaces'; }
     else if (VALID[k]) { if (VALID[k](v)) clean[k] = typeof v === 'string' ? v.replace(/\/$/, '') : v; else errors[k] = 'Not a valid value'; }
     else if (typeof DEFAULT_SETTINGS[k] === 'boolean') { if (typeof v === 'boolean') clean[k] = v; else errors[k] = 'Must be on or off'; }
@@ -91,6 +104,10 @@ export function validateSettings(changes) {
         if ('primaryCategory' in x) { if (/^[\w &'-]{0,40}$/.test(String(x.primaryCategory))) out.primaryCategory = String(x.primaryCategory).trim(); else errors[`sites.${s.id}`] = 'Category names only'; }
         clean.sites[s.id] = out;
       }
+    } else if (k === 'ignores') {
+      const list = Array.isArray(v) ? v : null;
+      if (!list || list.length > 500 || list.some(x => !RULES[x?.rule] || typeof x.text !== 'string' || !x.text.trim() || x.text.length > 300)) errors[k] = 'Not a valid list';
+      else clean[k] = list.map(x => ({ rule: x.rule, text: x.text.trim(), at: Number(x.at) || Date.now() }));
     } else errors[k] = 'Unknown setting';
   }
   return { clean, errors };

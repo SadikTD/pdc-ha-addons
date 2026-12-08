@@ -7,6 +7,9 @@ import { articleBlocks, links, unquoted, sentences, caseStyle, curseWords, drugW
 const f = (rule, severity, evidence, note = '') => ({ rule, severity, evidence: clip(String(evidence ?? ''), 400), note, by: 'code' });
 
 const NUMBER_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|half|a';
+// Names and terms that can't be written without their hyphen: anything with a digit (AR-15,
+// COVID-19, F-150) and a few fixed words (the editor's ruling, 2026-12-08).
+const FIXED_HYPHENS = /^(x-rays?|t-shirts?|wi-fi|k-pop|j-pop|e-mails?|u-turns?|a-list(ers?)?|b-list|t-rex|e-bikes?|e-scooters?|g-strings?)(’s|'s)?$/i;
 const NUMBER_COMPOUND = new RegExp(`^\\$?(\\d[\\d.,]*|(${NUMBER_WORDS})(-(${NUMBER_WORDS}))?)(-[a-z]+)+(’s|'s)?$`, 'i');
 
 export function headlineChecks(title, { max = 150 } = {}) {
@@ -22,7 +25,7 @@ export function headlineChecks(title, { max = 150 } = {}) {
   // hyphenated word is left for a human to judge.
   const dashes = t.match(/\S*[–—]\S*/g) || [];
   const hyphens = (t.match(/[^\s–—]*\w-\w[^\s–—]*/g) || []).map(w => w.replace(/^[‘'"“(]+|[’'"”),.:;!?]+$/g, ''))
-    .filter(w => !NUMBER_COMPOUND.test(w));
+    .filter(w => !NUMBER_COMPOUND.test(w) && !/\d/.test(w) && !FIXED_HYPHENS.test(w));
   if (dashes.length) out.push(f('headline.dashes', 'problem', dashes.join(', '), 'Dashes get cut off in partner feeds.'));
   if (hyphens.length) out.push(f('headline.dashes', 'check', hyphens.join(', '), 'Hyphenated words other than ages and numbers ("2-year-old" is fine).'));
   if (/["“”]/.test(t)) out.push(f('headline.quotes', 'problem', t, 'Uses double quotes.'));
@@ -51,7 +54,7 @@ export function pitchChecks({ title, description, sources = [], created, sourceI
   if (descriptionKnown && !String(description || '').trim()) out.push(f('pitch.description', 'check', 'The card has no description.'));
   const social = sources.filter(s => SOCIAL.has(providerOf(s)));
   if (descriptionKnown && social.some(s => ['tiktok', 'x', 'reddit', 'youtube'].includes(providerOf(s))) && !hasPostDate(description)) {
-    out.push(f('pitch.post-date', 'problem', 'No original post date written on the card.', `Source: ${social[0]}`));
+    out.push(f('pitch.post-date', 'check', 'No original post date written on the card.', `Source: ${social[0]}`));
   }
   const at = Date.parse(created) || Date.now();
   for (const s of sources) {
@@ -169,8 +172,8 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
     if (!title || words(title).length < 3 || /^(Gamurs-Imager|IMG|DSC|screenshot|image)[\w-]*$/i.test(title.replace(/\s/g, '-'))) out.push(f('image.title', 'problem', title || '(empty)', 'Describe what is happening in the picture.'));
     else if (findDates(title).length || /\b(19|20)\d{2}\b/.test(title)) out.push(f('image.title', 'problem', title, 'Has a date.'));
     const cap = stripTags(img.caption);
+    // Only the "Image by" start is checked: "Image by An Date on Pexels." is fine (the editor's ruling, 2026-12-08).
     if (!/^Image by\s+\S/i.test(cap)) out.push(f('image.credit', 'problem', cap || '(empty)', 'Should start with "Image by".'));
-    else if (!/,\s*\S/.test(cap.replace(/^Image by\s+/i, ''))) out.push(f('image.credit', 'check', cap, 'Format is "Image by ___, license".'));
     if (/instagram/i.test(cap + ' ' + title)) out.push(f('image.instagram', 'problem', cap || title));
   }
 
@@ -216,4 +219,24 @@ export function metaLooksTyped(post) {
   if (!d) return false;
   const ex = norm(stripTags(post.excerpt)), first = norm(stripTags(post.content)).slice(0, 2000);
   return !(ex.startsWith(d) || first.includes(d) || (ex && d.startsWith(ex.slice(0, 40))));
+}
+
+// A finding's verdict counts only what's still shown: findings marked hidden don't.
+export const visible = fs => (fs || []).filter(f => !f.hidden);
+export const verdictOf = fs => (visible(fs).some(f => f.severity === 'problem') ? 'problem' : visible(fs).length ? 'check' : 'clear');
+export const findingKey = f => `${f.rule}|${norm(String(f.evidence || '').replace(/^"|"$/g, ''))}`;
+
+// Wording the editor marked "Never flag this again" ({ rule, text }). A finding whose evidence
+// is that text is dropped; one that lists several ("AR-15, self-driving") loses just that part.
+export function applyIgnores(findings, ignores = []) {
+  return findings.flatMap(f => {
+    const mine = ignores.filter(x => x.rule === f.rule).map(x => norm(x.text));
+    if (!mine.length) return [f];
+    const ev = String(f.evidence || '').replace(/^"|"$/g, '');
+    if (mine.includes(norm(ev))) return [];
+    const parts = ev.split(/, | \| /);
+    const keep = parts.filter(p => !mine.includes(norm(p.replace(/^…|…$/g, ''))));
+    if (!keep.length) return [];
+    return keep.length === parts.length ? [f] : [{ ...f, evidence: keep.join(', ') }];
+  });
 }
