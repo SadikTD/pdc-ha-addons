@@ -32,6 +32,7 @@ test('Cloudflare first; an account out of free neurons rests until 00:00 UTC and
     const body = JSON.parse(init.body);
     if (String(url).includes(`/accounts/${'b'.repeat(32)}/`)) return new Response(JSON.stringify({ errors: [{ code: 3036, message: 'Account limited' }] }), { status: 429 });
     assert.equal(body.max_completion_tokens, 6000, 'always asks for room to answer');
+    assert.equal(body.reasoning_effort, 'low', 'Qwen3.8 thinks at low effort, not its xhigh default');
     assert.equal(init.headers.Authorization, `Bearer ${TOKEN}`);
     return ok('Here you go: {"findings":[]}');
   };

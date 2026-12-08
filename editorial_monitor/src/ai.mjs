@@ -124,7 +124,10 @@ function attemptsFor(settings, { prompt, image }) {
         url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1/chat/completions`, headers: { Authorization: `Bearer ${token}` },
         // The OpenAI-compatible endpoint. max_completion_tokens is always set: some models stop at 256 by default.
         body: { model: cfModel, messages: [{ role: 'user', content: image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } }] : prompt }],
-          temperature: 0.1, max_completion_tokens: 6000, response_format: { type: 'json_object' } },
+          temperature: 0.1, max_completion_tokens: 6000, response_format: { type: 'json_object' },
+          // Reasoning models default to their highest effort (Qwen3.8: xhigh); low saves neurons.
+          // ponytail: only models known to take it; add others when Cloudflare documents it.
+          ...(/qwen3\.8|gpt-oss/.test(cfModel) ? { reasoning_effort: 'low' } : {}) },
         extract: j => j.choices?.[0]?.message?.content, sawImage: Boolean(image),
       };
     }),
