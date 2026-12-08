@@ -109,13 +109,21 @@ export async function listCloudflareModels(key, fetcher = fetch) {
   const models = all.filter(m => !m.task?.name || m.task.name === 'Text Generation').map(normalizeModel).filter(Boolean);
   return [...new Map(models.map(m => [m.id, m])).values()].sort((a, b) => (b.checksPerDay ?? -1) - (a.checksPerDay ?? -1));
 }
-// Cloudflare key -> { day (UTC), neurons, calls }. Kept in memory, so it starts at 0 after a restart.
+// Key -> { day (UTC), neurons (Cloudflare), usd (MiMo), calls }. Kept in memory, so it starts at 0 after a restart.
 const usage = new Map();
 const utcDay = ms => new Date(ms).toISOString().slice(0, 10);
-export const usageOf = (key, now = Date.now()) => { const u = usage.get(key); return u && u.day === utcDay(now) ? u : { day: utcDay(now), neurons: 0, calls: 0 }; };
-function addUsage(key, n, now) {
+export const usageOf = (key, now = Date.now()) => { const u = usage.get(key); return u && u.day === utcDay(now) ? u : { day: utcDay(now), neurons: 0, usd: 0, calls: 0 }; };
+function addUsage(key, now, { neurons = 0, usd = 0 } = {}) {
   const cur = usageOf(key, now);
-  usage.set(key, { day: cur.day, neurons: cur.neurons + (n || 0), calls: cur.calls + 1 });
+  usage.set(key, { day: cur.day, neurons: cur.neurons + (neurons || 0), usd: cur.usd + (usd || 0), calls: cur.calls + 1 });
+}
+// MiMo list prices in USD per million tokens [input, output, cached input] (Xiaomi, 2026-12-08).
+const MIMO_PRICE = { 'mimo-v2.6-flash': [0.14, 0.28, 0.0028], 'mimo-v2.6-pro': [0.43, 0.87, 0.0086] };
+export function mimoCost(model, u) {
+  const p = MIMO_PRICE[model] || MIMO_PRICE['mimo-v2.6-flash'];
+  if (!u) return 0;
+  const cached = u.prompt_tokens_details?.cached_tokens || u.prompt_cache_hit_tokens || 0;
+  return (((u.prompt_tokens || 0) - cached) * p[0] + cached * p[2] + (u.completion_tokens || 0) * p[1]) / 1e6;
 }
 
 function attemptsFor(settings, { prompt, image }) {
@@ -189,7 +197,8 @@ export async function callModel(settings, { prompt, image }, fetcher = fetch, cl
         continue;
       }
       const j = await res.json();
-      if (a.provider === 'cloudflare') addUsage(a.key, neuronsFor(a.model, j.usage), clock());
+      if (a.provider === 'cloudflare') addUsage(a.key, clock(), { neurons: neuronsFor(a.model, j.usage) });
+      if (a.provider === 'mimo') addUsage(a.key, clock(), { usd: mimoCost(a.model, j.usage) });
       const parsed = parseJson(a.extract(j));
       if (parsed) {
         resting.delete(a.key);

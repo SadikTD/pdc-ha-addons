@@ -25,6 +25,9 @@ export function openDb(dataDir) {
   // 1.1.0: the findings of the check before a recheck, to show what was fixed.
   const cols = db.prepare('PRAGMA table_info(checks)').all().map(c => c.name);
   if (!cols.includes('prev_findings')) db.exec('ALTER TABLE checks ADD COLUMN prev_findings TEXT');
+  // 1.3.0: opened on the dashboard (seen), and when it was marked Done (done_at).
+  if (!cols.includes('seen')) db.exec('ALTER TABLE checks ADD COLUMN seen INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('done_at')) db.exec('ALTER TABLE checks ADD COLUMN done_at INTEGER');
   return db;
 }
 
@@ -34,8 +37,11 @@ export function logEvent(db, level, text) {
   console.log(new Date().toISOString(), level, text);
 }
 
+// "Mine": a writer whose name contains one of these (Settings > My writers), highlighted everywhere.
+export const isMine = (writer, names = []) => Boolean(writer) && names.some(n => n && String(writer).toLowerCase().includes(String(n).toLowerCase()));
+
 export const DEFAULT_SETTINGS = {
-  boardUrl: '', boardToken: '',
+  boardUrl: '', boardToken: '', myWriters: ['Sadik', 'Tawhid', 'Sayed'],
   aiOrder: DEFAULT_ORDER,
   cloudflareKeys: [], cloudflareModel: DEFAULT_MODELS.cloudflare, cloudflareFactModel: DEFAULT_MODELS.cloudflareFact,
   geminiKeys: [], geminiModel: DEFAULT_MODELS.gemini, factModel: 'gemini-3.6-flash', mimoKeys: [], mimoModel: DEFAULT_MODELS.mimo,
@@ -78,7 +84,7 @@ export function createSettings(dataDir) {
     // For the dashboard: secrets only say whether they're set.
     public: (status = new Map()) => Object.fromEntries(Object.entries(current).filter(([, v]) => v !== undefined).map(([k, v]) => [k,
       SECRET.includes(k) ? (v ? `set, ends ${String(v).slice(-4)}` : '')
-        : KEY_LISTS.includes(k) ? v.map((key, i) => ({ i, ends: key.slice(-4), ...(k === 'cloudflareKeys' ? { account: key.split(':')[0].slice(0, 6), usage: { ...usageOf(key), limit: FREE_NEURONS } } : {}), ...(status.get(key) || {}) })) : v])),
+        : KEY_LISTS.includes(k) ? v.map((key, i) => ({ i, ends: key.slice(-4), ...(k === 'cloudflareKeys' ? { account: key.split(':')[0].slice(0, 6), usage: { ...usageOf(key), limit: FREE_NEURONS } } : {}), ...(k === 'mimoKeys' ? { spend: usageOf(key) } : {}), ...(status.get(key) || {}) })) : v])),
   };
 }
 
@@ -113,6 +119,10 @@ export function validateSettings(changes) {
         if ('primaryCategory' in x) { if (/^[\w &'-]{0,40}$/.test(String(x.primaryCategory))) out.primaryCategory = String(x.primaryCategory).trim(); else errors[`sites.${s.id}`] = 'Category names only'; }
         clean.sites[s.id] = out;
       }
+    } else if (k === 'myWriters') {
+      const list = Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : null;
+      if (!list || list.length > 20 || list.some(x => !/^[\p{L}\p{M} .'-]{2,40}$/u.test(x))) errors[k] = 'Names only, 2 to 40 letters each, up to 20 names';
+      else clean[k] = list.filter((x, i) => list.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i);
     } else if (k === 'ignores') {
       const list = Array.isArray(v) ? v : null;
       if (!list || list.length > 500 || list.some(x => !RULES[x?.rule] || typeof x.text !== 'string' || !x.text.trim() || x.text.length > 300)) errors[k] = 'Not a valid list';

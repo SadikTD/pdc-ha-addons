@@ -14,7 +14,7 @@ export function checkMessage(card, check, findings, extra = {}) {
   const problems = findings.filter(f => f.severity === 'problem').length, checks = findings.length - problems;
   const what = check.kind === 'pitch' ? 'Pitch' : 'Published article';
   const counts = [problems && `${problems} problem${problems > 1 ? 's' : ''}`, checks && `${checks} to check`].filter(Boolean).join(', ');
-  const lines = [`*${what} needs a look: ${counts}*`, `${site} | ${card.writer || 'Unknown writer'}`, `"${clip(card.title, 200)}"`, ''];
+  const lines = [`*${what} needs a look: ${counts}*`, `${site} | ${card.writer || 'Unknown writer'}${extra.mine ? ' (Mine)' : ''}`, `"${clip(card.title, 200)}"`, ''];
   findings.slice(0, 10).forEach((f, i) => {
     const r = RULES[f.rule];
     lines.push(`${i + 1}. *${SEV[f.severity]}: ${label(f.rule)}*${f.by === 'ai' ? ' (AI)' : ''}`);

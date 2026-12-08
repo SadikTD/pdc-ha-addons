@@ -36,14 +36,19 @@ ICONS.keyboard = '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 1
 ICONS.eyeOff = '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M2 2l20 20"/>';
 ICONS.wand = '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3M5 6v4M19 14v4M10 2v2M7 8H3M21 16h-4M11 3H9"/>';
 ICONS.locate = '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/>';
+ICONS.up = '<path d="m18 15-6-6-6 6"/>';
+ICONS.down = '<path d="m6 9 6 6 6-6"/>';
+ICONS.menu = '<path d="M4 6h16M4 12h16M4 18h16"/>';
 const icon = (name, label) => `<svg class="icon" viewBox="0 0 24 24"${label ? ` role="img" aria-label="${esc(label)}"` : ' aria-hidden="true"'}>${ICONS[name]}</svg>`;
 
+// The first three are the phone's bottom bar; the rest sit under More there.
+const PRIMARY = ['desk', 'checks', 'writers'];
 const NAV = [
   ['Monitor', [['desk', 'Desk', 'inbox'], ['checks', 'All checks', 'list'], ['writers', 'Writers', 'users']]],
   ['Reference', [['rules', 'Rules', 'book'], ['messages', 'Messages', 'message'], ['activity', 'Activity', 'activity'], ['settings', 'Settings', 'settings']]],
 ];
 const PAGES = NAV.flatMap(([, items]) => items.map(i => i[0]));
-const VERDICT = { problem: 'Problem', check: 'To check', clear: 'Clear' };
+const VERDICT = { problem: 'Problem', check: 'To check', clear: 'Passed' };
 const KIND = { pitch: 'Pitch', article: 'Article' };
 const STATUS = { waiting_sources: 'Waiting for sources', queued: 'Queued', running: 'Checking', waiting_publish: 'Waiting to go live', done: 'Checked', error: 'Couldn\'t check', not_live: 'Never went live', skipped: 'Skipped' };
 
@@ -55,7 +60,11 @@ async function api(path, opts = {}) {
   if (!res.ok) throw Object.assign(new Error(json.error || `Request failed (${res.status})`), { errors: json.errors });
   return json;
 }
-const ui = { state: null, filter: { kind: '', site: '' }, list: { q: '', verdict: '', kind: '', site: '' }, rulesGuide: 'quickref', detail: null, ruleData: null };
+const LIST0 = { q: '', verdict: '', kind: '', site: '', writer: '', mine: false, from: '', to: '', limit: 100 };
+const ui = {
+  state: null, filter: { tab: '', kind: '', site: '', q: '', mine: false, limit: 100 }, list: { ...LIST0 }, rulesGuide: 'quickref', detail: null, ruleData: null,
+  sel: new Set(), lsel: new Set(), order: [], wdays: 30, msgFilter: '', actFilter: '', undo: null, lbOpen: null,
+};
 let RULES = {};
 
 // ---------- formatting ----------
@@ -74,7 +83,10 @@ const when = ms => (ms ? new Date(ms).toLocaleString([], { month: 'short', day: 
 const siteOf = id => ui.state?.sites.find(s => s.id === id) || { id, label: String(id || '').toUpperCase() };
 const site = id => `<span class="site ${esc(id)}">${esc(siteOf(id).label)}</span>`;
 const initials = n => String(n || '?').split(/[\s,]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
-const who = n => `<span class="who"><span class="avatar" aria-hidden="true">${esc(initials(n))}</span>${esc(n || 'Unknown writer')}</span>`;
+// "Mine": the editor's own writers (Settings > My writers) get a badge everywhere.
+const isMine = n => Boolean(n) && (ui.state?.myWriters || []).some(x => String(n).toLowerCase().includes(String(x).toLowerCase()));
+const mineTag = '<span class="tag mine">Mine</span>';
+const who = n => `<span class="who${isMine(n) ? ' mine' : ''}"><span class="avatar" aria-hidden="true">${esc(initials(n))}</span>${esc(n || 'Unknown writer')}${isMine(n) ? mineTag : ''}</span>`;
 const ruleTitle = id => RULES[id]?.title || id;
 const sevTag = v => (v ? `<span class="tag ${v}">${VERDICT[v]}</span>` : '');
 // Findings the editor hid ("Not an issue") don't count anywhere.
@@ -94,7 +106,8 @@ async function copyText(text) {
 }
 const countText = fs => { const { p, c } = counts(fs); return [p && `${p} problem${p > 1 ? 's' : ''}`, c && `${c} to check`].filter(Boolean).join(', ') || 'No issues'; };
 const say = t => { $('#live').textContent = t; };
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
+const openCount = s => (s?.open || []).reduce((a, r) => a + r.n, 0);
 
 // ---------- shell ----------
 function route() {
@@ -104,10 +117,13 @@ function route() {
 }
 const isDark = () => document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
 function renderShell() {
-  const cur = route().page, n = ui.state?.needs?.length || 0;
-  $('#nav').innerHTML = NAV.map(([label, items]) => `<div class="nav-group"><span class="nav-label">${label}</span>${items.map(([id, l, ic]) => `<a class="nav-item" href="#/${id}"${cur === id ? ' aria-current="page"' : ''}>${icon(ic)}<span>${l}</span>${id === 'desk' && n ? `<span class="count num" aria-label="${n} need you">${n}</span>` : ''}</a>`).join('')}</div>`).join('');
+  const cur = route().page, n = openCount(ui.state);
+  document.title = n ? `(${n}) Editorial Monitor` : 'Editorial Monitor';
   const s = ui.state;
   const rows = s ? statusRows(s) : [];
+  const bad = rows.some(r => r[0] === 'bad');
+  $('#nav').innerHTML = NAV.map(([label, items]) => `<div class="nav-group"><span class="nav-label">${label}</span>${items.map(([id, l, ic]) => `<a class="nav-item${PRIMARY.includes(id) ? ' primary' : ''}" href="#/${id}"${cur === id ? ' aria-current="page"' : ''}>${icon(ic)}<span>${l}</span>${id === 'desk' && n ? `<span class="count num" aria-label="${n} need you">${n}</span>` : ''}</a>`).join('')}</div>`).join('')
+    + `<button type="button" class="nav-item nav-more" id="more"${PRIMARY.includes(cur) ? '' : ' aria-current="page"'} aria-haspopup="dialog">${icon('menu')}<span>More</span>${bad ? '<span class="dot bad" role="img" aria-label="Something needs attention"></span>' : ''}</button>`;
   $('#side-foot').innerHTML = `${rows.length ? `<div class="status-card" aria-label="System status">${rows.map(([c, t, w]) => `<div class="status-row"><span class="dot ${c}" aria-hidden="true"></span><span>${esc(t)}</span>${w ? `<span class="when">${esc(w)}</span>` : ''}</div>`).join('')}</div>` : ''}
     <div class="btn-row"><button type="button" class="btn ghost" id="theme">${icon(isDark() ? 'sun' : 'moon')}${isDark() ? 'Light theme' : 'Dark theme'}</button><button type="button" class="btn ghost" id="show-keys" aria-keyshortcuts="Shift+Slash">${icon('keyboard')}Shortcuts</button></div>`;
 }
@@ -170,12 +186,23 @@ function thumb(c) {
   if (c.kind === 'article' && c.status === 'done') return `<span class="thumb" title="No featured image">${icon('imageOff')}</span>`;
   return `<span class="thumb">${icon('pitch')}</span>`;
 }
-const rowHtml = c => `<li><button class="row" type="button" data-open="${c.id}">
-  <span class="row-lead"><span class="sev ${c.verdict}">${icon(c.verdict, VERDICT[c.verdict])}</span>${thumb(c)}</span>
-  <span class="row-main"><span class="row-title">${esc(c.card.title)}</span>
-    <span class="row-meta">${site(c.card.site)}<span>${KIND[c.kind]}</span>${who(c.card.writer)}</span>
-    ${issueLine(c)}</span>
-  <span class="row-side"><span class="num">${ago(c.finishedAt)}</span>${vis(c.findings).length ? `<span>${counts(c.findings).p ? `<span class="tag problem num" aria-label="${counts(c.findings).p} problems">${counts(c.findings).p}</span> ` : ''}${counts(c.findings).c ? `<span class="tag check num" aria-label="${counts(c.findings).c} to check">${counts(c.findings).c}</span>` : ''}</span>` : ''}</span></button></li>`;
+const deskParams = () => { const f = ui.filter; return new URLSearchParams(Object.entries({ tab: f.tab, kind: f.kind, site: f.site, q: f.q, mine: f.mine ? '1' : '', limit: f.limit }).filter(([, v]) => v)); };
+const filtered = f => Boolean(f.kind || f.site || f.q || f.mine);
+// A Desk row: select box, the story (opens the drawer), and Done (or Back on the Done tab).
+function rowHtml(c) {
+  const done = ui.filter.tab === 'done', sel = ui.sel.has(c.id), { p, c: k } = counts(c.findings);
+  return `<li class="row-wrap${c.mine ? ' mine' : ''}${sel ? ' selected' : ''}">
+  <label class="row-check"><input type="checkbox" data-sel="${c.id}"${sel ? ' checked' : ''}><span class="sr-only">Select ${esc(c.card.title)}</span></label>
+  <button class="row" type="button" data-open="${c.id}">
+    <span class="row-lead"><span class="sev ${c.verdict}">${icon(c.verdict, VERDICT[c.verdict])}</span>${thumb(c)}</span>
+    <span class="row-main"><span class="row-title">${!c.seen && !done ? '<span class="unseen" role="img" aria-label="Not opened yet"></span>' : ''}${esc(c.card.title)}</span>
+      <span class="row-meta">${site(c.card.site)}<span>${KIND[c.kind]}</span>${who(c.card.writer)}<span class="num">${done ? `Done ${ago(c.doneAt || c.finishedAt)}` : ago(c.finishedAt)}</span></span>
+      ${issueLine(c)}</span>
+    <span class="row-side">${p ? `<span class="tag problem num" aria-label="${p} problems">${p}</span>` : ''}${k ? `<span class="tag check num" aria-label="${k} to check">${k}</span>` : ''}</span>
+  </button>
+  ${done ? `<button type="button" class="btn ghost sm row-act" data-undone="${c.id}" aria-label="Back to Needs you: ${esc(c.card.title)}">${icon('undo')}<span class="lbl">Back</span></button>`
+    : `<button type="button" class="btn sm row-act" data-done="${c.id}" aria-label="Done: ${esc(c.card.title)}" title="Handled: take it off the Desk">${icon('done')}<span class="lbl">Done</span></button>`}</li>`;
+}
 
 function ring(c, minutes) {
   const total = minutes * 60000, deadline = c.card.created + total, left = deadline - Date.now();
@@ -187,34 +214,43 @@ function ring(c, minutes) {
 }
 
 async function pageDesk() {
-  const s = ui.state = await api('/api/state');
   const f = ui.filter;
-  const shown = s.needs.filter(c => (!f.kind || c.kind === f.kind) && (!f.site || c.card.site === f.site));
-  const n = s.needs.length, all = s.needs.flatMap(c => c.findings), { p, c } = counts(all);
-  const perSite = s.sites.map(x => ({ ...x, ...counts(s.needs.filter(k => k.card.site === x.id).flatMap(k => k.findings)) }));
+  const s = ui.state = await api(`/api/state?${deskParams()}`);
+  const done = s.tab === 'done';
+  const sum = fn => s.open.filter(fn).reduce((a, r) => a + r.n, 0);
+  const n = sum(() => true), p = sum(r => r.verdict === 'problem'), ck = n - p, mine = sum(r => r.mine), unseen = sum(r => !r.seen);
+  ui.order = s.needs.map(c => c.id);
+  ui.sel = new Set([...ui.sel].filter(id => ui.order.includes(id)));
+  const perSite = s.sites.map(x => ({ ...x, p: sum(r => r.site === x.id && r.verdict === 'problem'), c: sum(r => r.site === x.id && r.verdict === 'check') }));
   const max = Math.max(1, ...perSite.map(x => x.p + x.c));
   const missing = [!s.setup.board && 'the board feed token', !s.setup.ai && 'an AI key', !s.setup.whatsapp && 'WhatsApp'].filter(Boolean);
 
   const hero = `<section class="card hero" aria-label="Summary"><div class="hero-main">
       <div><div class="hero-label">Needs you</div>
-        <div class="hero-num${n ? '' : ' zero'}"><strong class="num">${n}</strong><span>${n ? `${n === 1 ? 'story' : 'stories'} from the last 3 days` : 'Everything checked is clear'}</span></div>
-        <div class="split"><span class="key"><span class="sq problem" aria-hidden="true"></span><b class="num">${p}</b> problems</span><span class="key"><span class="sq check" aria-hidden="true"></span><b class="num">${c}</b> to check</span></div></div>
-      <div class="bars" role="img" aria-label="${esc(`Open issues by site. ${perSite.map(x => `${x.label}: ${x.p} problems, ${x.c} to check`).join('; ')}`)}">
-        <div class="bars-title" aria-hidden="true">Open issues by site</div>
+        <div class="hero-num${n ? '' : ' zero'}"><strong class="num">${n}</strong><span>${n ? `open ${n === 1 ? 'story' : 'stories'}` : 'Nothing waiting'}</span></div>
+        <div class="split"><span class="key"><span class="sq problem" aria-hidden="true"></span><b class="num">${p}</b> with problems</span><span class="key"><span class="sq check" aria-hidden="true"></span><b class="num">${ck}</b> to check</span>${mine ? `<span class="key">${mineTag}<b class="num">${mine}</b></span>` : ''}${unseen ? `<span class="key"><span class="unseen" aria-hidden="true"></span><b class="num">${unseen}</b> not opened</span>` : ''}<span class="key"><span class="sq done" aria-hidden="true"></span><b class="num">${s.doneToday}</b> done today</span></div></div>
+      <div class="bars" role="img" aria-label="${esc(`Open stories by site. ${perSite.map(x => `${x.label}: ${x.p} with problems, ${x.c} to check`).join('; ')}`)}">
+        <div class="bars-title" aria-hidden="true">Open stories by site</div>
         ${perSite.map(x => `<div class="bar-row" aria-hidden="true"><span class="site ${x.id}">${x.label}</span><span class="bar"><i class="problem" style="width:${(x.p / max) * 100}%"></i><i class="check" style="width:${(x.c / max) * 100}%"></i></span><span class="n num">${x.p + x.c}</span></div>`).join('')}
-      </div></div>
-    <div class="pipeline">
-      <div class="pipe"><b class="num">${s.waitingSources.length}</b><span>Waiting for sources</span></div>
-      <div class="pipe"><b class="num">${s.running.length}</b><span>Being checked</span></div>
-      <div class="pipe"><b class="num">${s.waitingPublish.length}</b><span>Scheduled to go live</span></div>
-    </div></section>`;
+      </div></div></section>`;
   const setup = missing.length ? `<div class="callout"><p><strong>Finish setup.</strong> Add ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')} to start monitoring.</p><a class="btn primary sm" href="#/settings">Open settings</a></div>` : '';
   const kinds = [['', 'All'], ['pitch', 'Pitches'], ['article', 'Articles']];
-  const toolbar = `<div class="toolbar"><div class="toolbar-l"><div class="seg" role="radiogroup" aria-label="Show">${kinds.map(([k, l]) => `<button type="button" role="radio" aria-checked="${f.kind === k}" data-fkind="${k}">${l}</button>`).join('')}</div></div>
-    <div class="toolbar-r" role="group" aria-label="Filter by site">${s.sites.map(x => `<button type="button" class="pill" aria-pressed="${f.site === x.id}" data-fsite="${x.id}"><span class="site ${x.id}">${x.label}</span><span class="n num">${s.needs.filter(k => k.card.site === x.id).length}</span></button>`).join('')}</div></div>`;
-  const list = shown.length ? `<ul class="card list">${shown.map(rowHtml).join('')}</ul>`
-    : `<div class="card empty-state"><span class="badge-ic">${icon('done')}</span><h3>${n ? 'Nothing for this filter' : 'You\'re all caught up'}</h3><p>${n ? 'Try another filter to see the rest.' : 'Pitches are checked as soon as their sources are added, and articles once they go live. Anything that needs you shows up here and on WhatsApp.'}</p></div>`;
-  const mini = (rows, right, empty) => (rows.length ? `<ul class="mini">${rows.map(k => `<li><button type="button" class="mini-row" data-open="${k.id}"><span><span class="mini-title">${esc(k.card.title)}</span><span class="mini-meta">${site(k.card.site)}<span>${esc(k.card.writer || 'Unknown')}</span></span></span>${right(k)}</button></li>`).join('')}</ul>` : `<p class="empty">${empty}</p>`);
+  const toolbar = `<div class="toolbar"><div class="toolbar-l"><div class="seg" role="radiogroup" aria-label="List"><button type="button" role="radio" aria-checked="${!done}" data-dtab="">Needs you <span class="num muted">${n}</span></button><button type="button" role="radio" aria-checked="${done}" data-dtab="done">Done</button></div>
+      <div class="search-wrap">${icon('search')}<label class="sr-only" for="dq">Search the Desk</label><input id="dq" class="input" type="search" placeholder="Search headlines or writers" value="${esc(f.q)}"></div></div>
+    <div class="toolbar-r" role="group" aria-label="Filters"><button type="button" class="pill" aria-pressed="${f.mine}" data-fmine>${mineTag}<span class="sr-only">only</span><span class="n num">${mine}</span></button>
+      <div class="seg" role="radiogroup" aria-label="Kind">${kinds.map(([k, l]) => `<button type="button" role="radio" aria-checked="${f.kind === k}" data-fkind="${k}">${l}</button>`).join('')}</div>
+      ${s.sites.map(x => `<button type="button" class="pill" aria-pressed="${f.site === x.id}" data-fsite="${x.id}"><span class="site ${x.id}">${x.label}</span><span class="n num">${sum(r => r.site === x.id)}</span></button>`).join('')}</div></div>`;
+  const selN = ui.sel.size, allSel = s.needs.length > 0 && s.needs.every(c => ui.sel.has(c.id));
+  const head = `<div class="list-head"><label class="row-check"><input type="checkbox" data-sel-all${allSel ? ' checked' : ''}><span class="sr-only">Select all shown</span></label>
+    <span class="list-count">${selN ? `<b class="num">${selN}</b> selected` : `${plural(s.shown, 'story', 'stories')}${s.needs.length < s.shown ? `, showing ${s.needs.length}` : ''}`}</span>
+    <span class="list-actions">${selN ? `${done ? `<button type="button" class="btn sm" data-bulk-undone>${icon('undo')}Back to Needs you (${selN})</button>` : `<button type="button" class="btn primary sm" data-bulk-done>${icon('done')}Done (${selN})</button>`}<button type="button" class="btn ghost sm" data-sel-clear>Clear selection</button>`
+      : (!done && s.shown ? `<button type="button" class="btn ghost sm" data-done-all>${icon('done')}Done with all${filtered(f) ? ' shown' : ''} (${s.shown})</button>` : '')}</span></div>`;
+  const empty = done ? ['Nothing marked Done yet', 'Stories you mark Done move here, so you can put one back.']
+    : filtered(f) ? ['Nothing for this filter', 'Clear the filters to see everything that needs you.']
+    : ['You\'re all caught up', 'Pitches are checked as soon as their sources are added, and articles once they go live. Anything that needs you shows up here and on WhatsApp.'];
+  const list = s.needs.length ? `<div class="card list-card">${head}<ul class="list">${s.needs.map(rowHtml).join('')}</ul>${s.needs.length < s.shown ? `<div class="load-more"><button type="button" class="btn" data-more-desk>Show ${Math.min(100, s.shown - s.needs.length)} more</button></div>` : ''}</div>`
+    : `<div class="card empty-state"><span class="badge-ic">${icon('done')}</span><h3>${empty[0]}</h3><p>${empty[1]}</p>${filtered(f) ? '<button type="button" class="btn" data-clear-filters>Clear filters</button>' : ''}</div>`;
+  const mini = (rows, right, emptyText) => (rows.length ? `<ul class="mini">${rows.map(k => `<li><button type="button" class="mini-row" data-open="${k.id}"><span><span class="mini-title">${esc(k.card.title)}</span><span class="mini-meta">${site(k.card.site)}${who(k.card.writer)}</span></span>${right(k)}</button></li>`).join('')}</ul>` : `<p class="empty">${emptyText}</p>`);
   const live = `<div class="live">
     <section class="card" aria-labelledby="h-src"><div class="card-head"><h2 id="h-src">Waiting for sources</h2><span class="meta-r">Alert after ${s.sourcesMinutes} min</span></div>
       ${mini(s.waitingSources, k => ring(k, s.sourcesMinutes), 'No pitch is waiting for sources.')}</section>
@@ -224,43 +260,152 @@ async function pageDesk() {
       ${mini(s.waitingPublish, k => `<span class="mini-meta num">${k.nextTry > Date.now() ? `next look ${ago(k.nextTry)}` : 'looking now'}</span>`, 'No scheduled article is waiting.')}</section>
   </div>`;
   const by = (siteId, kind, verdict) => s.today.filter(r => r.site === siteId && (!kind || r.kind === kind) && (!verdict || r.verdict === verdict)).reduce((a, r) => a + r.n, 0);
-  const today = `<section class="card table-card" style="margin-top:var(--s6)" aria-labelledby="h-today"><div class="card-head"><h2 id="h-today">Last 24 hours</h2></div>
-    <table class="t num"><caption class="sr-only">Checks in the last 24 hours by site</caption><thead><tr><th scope="col">Site</th><th scope="col">Pitches</th><th scope="col">Articles</th><th scope="col">Problems</th><th scope="col">To check</th><th scope="col">Clear</th></tr></thead>
-    <tbody>${s.sites.map(x => `<tr><th scope="row">${site(x.id)}${x.enabled ? '' : ' <span class="muted">(off)</span>'}</th><td>${by(x.id, 'pitch')}</td><td>${by(x.id, 'article')}</td><td>${by(x.id, '', 'problem')}</td><td>${by(x.id, '', 'check')}</td><td>${by(x.id, '', 'clear')}</td></tr>`).join('')}</tbody></table></section>`;
-  return `<header class="head"><div><h1>Desk</h1><p>Pitches and published articles that break a rule or need a second look. Mark each one as fine once it's handled.</p></div></header>
-    <div data-part="top">${setup}${hero}</div><div class="desk"><section aria-label="Needs you">${toolbar}<div data-part="list">${list}</div></section><div data-part="live">${live}</div></div><div data-part="today">${today}</div>
+  const active = s.sites.filter(x => by(x.id));
+  const today = `<section class="card table-card today" aria-labelledby="h-today"><div class="card-head"><h2 id="h-today">Last 24 hours</h2></div>
+    ${active.length ? `<table class="t num"><caption class="sr-only">Checks in the last 24 hours by site</caption><thead><tr><th scope="col">Site</th><th scope="col">Pitches</th><th scope="col">Articles</th><th scope="col">Problems</th><th scope="col">To check</th><th scope="col">Passed</th></tr></thead>
+    <tbody>${active.map(x => `<tr><th scope="row">${site(x.id)}${x.enabled ? '' : ' <span class="muted">(off)</span>'}</th><td>${by(x.id, 'pitch')}</td><td>${by(x.id, 'article')}</td><td>${by(x.id, '', 'problem')}</td><td>${by(x.id, '', 'check')}</td><td>${by(x.id, '', 'clear')}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Nothing was checked in the last 24 hours.</p>'}</section>`;
+  return `<header class="head"><div><h1>Desk</h1><p>Stories that break a rule or need a second look. Press Done when you've handled one; it moves to the Done tab, where you can put it back.</p></div></header>
+    <div data-part="top">${setup}${hero}</div><div class="desk"><section aria-label="Stories">${toolbar}<div data-part="list">${list}</div></section><div data-part="live">${live}</div></div><div data-part="today">${today}</div>
     <p class="foot">Editorial Monitor ${esc(s.version)}. Running since ${when(s.startedAt)}.</p>`;
 }
 
+// Done (off the Desk) for some checks, or for everything the Desk filter shows, with Undo.
+async function markDone(ids, all) {
+  const r = await api('/api/checks/done', { method: 'POST', body: all ? { all } : { ids } });
+  ui.sel.clear(); ui.lsel.clear();
+  const back = r.ids;
+  toast(back.length === 1 ? 'Done. It\'s in the Done tab.' : `${back.length} stories done. They're in the Done tab.`, async () => {
+    await api('/api/checks/undone', { method: 'POST', body: { ids: back } });
+    toast(back.length === 1 ? 'Back in Needs you' : `${back.length} stories back in Needs you`);
+    await render();
+  });
+  await render();
+  return back;
+}
+async function markUndone(ids) {
+  await api('/api/checks/undone', { method: 'POST', body: { ids } });
+  ui.sel.clear(); ui.lsel.clear();
+  toast(ids.length === 1 ? 'Back in Needs you' : `${ids.length} stories back in Needs you`, async () => { await api('/api/checks/done', { method: 'POST', body: { ids } }); await render(); });
+  await render();
+}
+
+// ---------- toast with Undo ----------
+let toastTimer;
+function toast(text, undo) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(text)}</span>${undo ? `<button type="button" class="btn sm" id="toast-undo">${icon('undo')}Undo</button>` : ''}<button type="button" class="btn ghost icon-only sm" id="toast-x" aria-label="Dismiss">${icon('x')}</button>`;
+  el.hidden = false; ui.undo = undo || null; say(text);
+  clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 10000);
+}
+function hideToast() { $('#toast').hidden = true; ui.undo = null; }
+
+// ---------- listbox ----------
+// The house replacement for a native select: a button showing the value and a popup list with
+// arrows, Home/End, typeahead, Enter or Space to pick and Escape to close.
+function listbox(k, label, opts, value, { hint = '', attrs = '', srLabel = false } = {}) {
+  const cur = opts.find(o => o.value === value) || opts[0];
+  return `<div class="field lb" data-lb="${k}"><span class="label${srLabel ? ' sr-only' : ''}" id="l-${k}">${label}</span><div class="lb-wrap">
+    <button type="button" class="input lb-btn" id="f-${k}" value="${esc(cur?.value ?? '')}" aria-haspopup="listbox" aria-expanded="false" aria-controls="lb-${k}" aria-labelledby="l-${k} f-${k}" ${attrs}><span class="lb-val">${esc(cur?.label ?? '')}</span>${icon('down')}</button>
+    <ul class="lb-list" role="listbox" id="lb-${k}" tabindex="-1" aria-labelledby="l-${k}" hidden>${opts.map((o, i) => `<li role="option" id="lb-${k}-${i}" data-value="${esc(o.value)}" aria-selected="${o.value === cur?.value}"><span class="lb-name">${esc(o.label)}</span>${o.desc ? `<span class="lb-desc">${esc(o.desc)}</span>` : ''}</li>`).join('')}</ul></div>
+    ${hint ? `<span class="hint">${hint}</span>` : ''}<span class="err" data-err="${k}"></span></div>`;
+}
+const lbList = btn => document.getElementById(btn.getAttribute('aria-controls'));
+function lbActive(list, opt) {
+  list.querySelectorAll('.active').forEach(x => x.classList.remove('active'));
+  if (!opt) return;
+  opt.classList.add('active'); list.setAttribute('aria-activedescendant', opt.id); opt.scrollIntoView({ block: 'nearest' });
+}
+function lbOpen(btn) {
+  closeLb();
+  const list = lbList(btn);
+  list.hidden = false; btn.setAttribute('aria-expanded', 'true'); ui.lbOpen = btn;
+  lbActive(list, list.querySelector('[aria-selected="true"]') || list.querySelector('[role="option"]'));
+  list.focus();
+}
+function closeLb(focus) {
+  const btn = ui.lbOpen; if (!btn) return;
+  const list = lbList(btn); if (list) list.hidden = true;
+  btn.setAttribute('aria-expanded', 'false'); ui.lbOpen = null;
+  if (focus) btn.focus();
+}
+function lbPick(btn, opt) {
+  btn.value = opt.dataset.value;
+  btn.querySelector('.lb-val').textContent = opt.querySelector('.lb-name').textContent;
+  lbList(btn).querySelectorAll('[role="option"]').forEach(o => o.setAttribute('aria-selected', o === opt));
+  closeLb(true);
+  btn.dispatchEvent(new CustomEvent('lbchange', { bubbles: true }));
+}
+let lbTyped = '', lbTypedAt = 0;
+document.addEventListener('keydown', e => {
+  const btn = e.target.closest?.('.lb-btn');
+  if (btn && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); lbOpen(btn); return; }
+  const list = e.target.closest?.('.lb-list');
+  if (!list || !ui.lbOpen) return;
+  const opts = [...list.querySelectorAll('[role="option"]')], i = opts.indexOf(list.querySelector('.active'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); lbActive(list, opts[Math.min(opts.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]); }
+  else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); lbActive(list, opts[e.key === 'Home' ? 0 : opts.length - 1]); }
+  else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (opts[i]) lbPick(ui.lbOpen, opts[i]); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLb(true); }
+  else if (e.key === 'Tab') closeLb();
+  else if (e.key.length === 1) {
+    lbTyped = Date.now() - lbTypedAt < 700 ? lbTyped + e.key.toLowerCase() : e.key.toLowerCase(); lbTypedAt = Date.now();
+    const hit = opts.find(o => o.textContent.trim().toLowerCase().startsWith(lbTyped)) || opts.find(o => o.textContent.toLowerCase().includes(lbTyped));
+    if (hit) lbActive(list, hit);
+  }
+}, true);
+document.addEventListener('click', e => {
+  const btn = e.target.closest('.lb-btn');
+  if (btn) { if (ui.lbOpen === btn) closeLb(true); else lbOpen(btn); return; }
+  const opt = e.target.closest('.lb-list [role="option"]');
+  if (opt && ui.lbOpen) { lbPick(ui.lbOpen, opt); return; }
+  if (ui.lbOpen && !e.target.closest('.lb-list')) closeLb();
+});
+
 // ---------- all checks ----------
-const checkRowHtml = c => `<tr data-open="${c.id}" tabindex="0"><td>${c.status === 'done' ? sevTag(c.dismissed ? 'clear' : c.verdict) : `<span class="tag neutral">${STATUS[c.status] || c.status}</span>`}</td>
+const resultTag = c => (c.status === 'done' ? `${sevTag(c.verdict)}${c.dismissed ? ' <span class="tag neutral">Done</span>' : ''}` : `<span class="tag neutral">${STATUS[c.status] || c.status}</span>`);
+const checkRowHtml = c => `<tr data-open="${c.id}" tabindex="0" class="${c.mine ? 'mine' : ''}${ui.lsel.has(c.id) ? ' selected' : ''}"><td class="cb"><label class="row-check"><input type="checkbox" data-lsel="${c.id}"${ui.lsel.has(c.id) ? ' checked' : ''}><span class="sr-only">Select ${esc(c.card.title)}</span></label></td><td>${resultTag(c)}</td>
   <td class="title-cell">${esc(c.card.title)}</td><td>${site(c.card.site)}</td><td class="hide-sm">${KIND[c.kind]}</td><td class="hide-sm">${who(c.card.writer)}</td>
   <td class="hide-sm muted">${c.status === 'done' ? esc(countText(c.findings)) : esc(c.error || '')}</td><td class="num muted">${ago(c.finishedAt || c.created)}</td></tr>`;
+const dayMs = d => (d ? Date.parse(`${d}T00:00`) : '');
 async function pageChecks() {
   if (!ui.state) ui.state = await api('/api/state');
-  const l = ui.list, p = new URLSearchParams(Object.entries(l).filter(([, v]) => v));
-  const { checks } = await api(`/api/checks?${p}`);
+  const l = ui.list;
+  const p = new URLSearchParams(Object.entries({ q: l.q, verdict: l.verdict, kind: l.kind, site: l.site, writer: l.writer, mine: l.mine ? '1' : '', from: dayMs(l.from), to: l.to ? dayMs(l.to) + 86400000 : '', limit: l.limit }).filter(([, v]) => v));
+  const { checks, total, writers } = await api(`/api/checks?${p}`);
+  ui.order = checks.map(c => c.id);
+  ui.lsel = new Set([...ui.lsel].filter(id => ui.order.includes(id)));
   const seg = (key, opts, label) => `<div class="seg" role="radiogroup" aria-label="${label}">${opts.map(([v, t]) => `<button type="button" role="radio" aria-checked="${l[key] === v}" data-l${key}="${v}">${t}</button>`).join('')}</div>`;
-  return `<header class="head"><div><h1>All checks</h1><p>Every pitch and article the monitor has looked at, newest first.</p></div>
+  const names = [...writers].sort((a, b) => isMine(b) - isMine(a));
+  const any = l.q || l.verdict || l.kind || l.site || l.writer || l.mine || l.from || l.to;
+  const selN = ui.lsel.size;
+  const bulk = `<div class="list-head"><span class="list-count">${selN ? `<b class="num">${selN}</b> selected` : `${plural(total, 'check')}${checks.length < total ? `, showing ${checks.length}` : ''}`}</span>
+    <span class="list-actions">${selN ? `<button type="button" class="btn primary sm" data-lbulk-done>${icon('done')}Done (${selN})</button><button type="button" class="btn sm" data-lbulk-undone>${icon('undo')}Back to Needs you (${selN})</button><button type="button" class="btn ghost sm" data-lsel-clear>Clear selection</button>` : ''}</span></div>`;
+  return `<header class="head"><div><h1>All checks</h1><p>Every pitch and article the monitor has looked at, newest first. Select rows to mark them Done or put them back on the Desk.</p></div>
       <div class="head-actions"><div class="search-wrap">${icon('search')}<label class="sr-only" for="q">Search headlines and writers</label><input id="q" class="input" type="search" placeholder="Search headlines or writers" value="${esc(l.q)}"></div></div></header>
-    <div class="toolbar"><div class="toolbar-l">${seg('verdict', [['', 'Any'], ['problem', 'Problems'], ['check', 'To check'], ['clear', 'Clear'], ['open', 'In progress']], 'Result')}${seg('kind', [['', 'Both'], ['pitch', 'Pitches'], ['article', 'Articles']], 'Kind')}</div>
+    <div class="toolbar"><div class="toolbar-l">${seg('verdict', [['', 'Any'], ['problem', 'Problems'], ['check', 'To check'], ['clear', 'Passed'], ['open', 'In progress']], 'Result')}${seg('kind', [['', 'Both'], ['pitch', 'Pitches'], ['article', 'Articles']], 'Kind')}
+      <button type="button" class="pill" aria-pressed="${l.mine}" data-lmine>${mineTag}<span class="sr-only">only</span></button></div>
       <div class="toolbar-r" role="group" aria-label="Site">${ui.state.sites.map(s => `<button type="button" class="pill" aria-pressed="${l.site === s.id}" data-lsite-toggle="${s.id}"><span class="site ${s.id}">${s.label}</span></button>`).join('')}</div></div>
-    <div data-part="checks">${checks.length ? `<div class="card table-card"><table class="t"><caption class="sr-only">Checks</caption><thead><tr><th scope="col">Result</th><th scope="col">Headline</th><th scope="col">Site</th><th scope="col" class="hide-sm">Kind</th><th scope="col" class="hide-sm">Writer</th><th scope="col" class="hide-sm">Issues</th><th scope="col">When</th></tr></thead><tbody>${checks.map(checkRowHtml).join('')}</tbody></table></div>`
-      : `<div class="card empty-state"><h3>No checks match</h3><p>Clear the search or pick another filter.</p></div>`}</div>`;
+    <div class="toolbar filters2">${listbox('lwriter', 'Writer', [{ value: '', label: 'All writers' }, ...names.map(w => ({ value: w, label: isMine(w) ? `${w} (Mine)` : w }))], l.writer, { attrs: 'data-lwriter', srLabel: true })}
+      <div class="date-range"><label for="lfrom">From</label><input id="lfrom" class="input" type="date" data-ldate="from" value="${esc(l.from)}"><label for="lto">to</label><input id="lto" class="input" type="date" data-ldate="to" value="${esc(l.to)}"></div>
+      ${any ? '<button type="button" class="btn ghost sm" data-lclear>Clear filters</button>' : ''}</div>
+    <div data-part="checks">${checks.length ? `<div class="card table-card">${bulk}<table class="t"><caption class="sr-only">Checks</caption><thead><tr><th scope="col" class="cb"><span class="sr-only">Select</span></th><th scope="col">Result</th><th scope="col">Headline</th><th scope="col">Site</th><th scope="col" class="hide-sm">Kind</th><th scope="col" class="hide-sm">Writer</th><th scope="col" class="hide-sm">Issues</th><th scope="col">When</th></tr></thead><tbody>${checks.map(checkRowHtml).join('')}</tbody></table>
+      ${checks.length < total ? `<div class="load-more"><button type="button" class="btn" data-more-list>Show ${Math.min(100, total - checks.length)} more</button></div>` : ''}</div>`
+      : `<div class="card empty-state"><h3>No checks match</h3><p>Clear the search or pick another filter.</p>${any ? '<button type="button" class="btn" data-lclear>Clear filters</button>' : ''}</div>`}</div>`;
 }
 
 // ---------- writers ----------
 async function pageWriters() {
   await loadRules();
   if (!ui.state) ui.state = await api('/api/state');
-  const { writers } = await api('/api/writers');
+  const { writers } = await api(`/api/writers?days=${ui.wdays}`);
   ui.writers = writers;
-  return `<header class="head"><div><h1>Writers</h1><p>The last 30 days. A note on one article is a note for all of them, so each writer's most common issues are worth passing on. Copy feedback writes the message for you, with a real example and its fix.</p></div></header>
-  ${writers.length ? `<div class="card table-card"><table class="t"><caption class="sr-only">Writers and their most common issues</caption><thead><tr><th scope="col">Writer</th><th scope="col">Checks</th><th scope="col">Problems</th><th scope="col" class="hide-sm">Clear</th><th scope="col">Most common issues</th><th scope="col"><span class="sr-only">Feedback</span></th></tr></thead>
-  <tbody>${writers.map(w => `<tr data-writer="${esc(w.writer)}" tabindex="0"><td class="title-cell">${who(w.writer)}<div class="mini-meta">${w.sites.map(site).join('')}</div></td><td class="num">${w.checks}</td><td class="num">${w.problems}</td><td class="num hide-sm">${w.clear}</td>
+  const days = `<div class="seg" role="radiogroup" aria-label="Period">${[7, 30, 90].map(d => `<button type="button" role="radio" aria-checked="${ui.wdays === d}" data-wdays="${d}">${d} days</button>`).join('')}</div>`;
+  return `<header class="head"><div><h1>Writers</h1><p>A note on one article is a note for all of them, so each writer's most common issues are worth passing on. Copy feedback writes the message for you, with a real example and its fix. Your writers come first.</p></div><div class="head-actions">${days}</div></header>
+  <div data-part="writers">${writers.length ? `<div class="card table-card"><table class="t"><caption class="sr-only">Writers and their most common issues in the last ${ui.wdays} days</caption><thead><tr><th scope="col">Writer</th><th scope="col">Checks</th><th scope="col">Problems</th><th scope="col" class="hide-sm">Passed</th><th scope="col">Most common issues</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>${writers.map(w => `<tr data-writer="${esc(w.writer)}" tabindex="0" class="${w.mine ? 'mine' : ''}"><td class="title-cell">${who(w.writer)}<div class="mini-meta">${w.sites.map(site).join('')}</div></td><td class="num">${w.checks}</td><td class="num">${w.problems}</td><td class="num hide-sm">${w.clear}</td>
   <td><div class="btn-row">${w.top.map(([r, n]) => `<span class="tag neutral">${esc(ruleTitle(r))} <span class="num muted">${n}</span></span>`).join('') || '<span class="muted">None</span>'}</div></td>
-  <td>${w.top.length ? `<button type="button" class="btn sm" data-feedback="${esc(w.writer)}">${icon('copy')}<span>Copy feedback</span></button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
-    : '<div class="card empty-state"><h3>No checks yet</h3><p>Writers appear here after their first pitch or article is checked.</p></div>'}`;
+  <td><div class="btn-row nowrap"><button type="button" class="btn ghost sm" data-writer="${esc(w.writer)}">${icon('list')}<span>Stories</span></button>${w.top.length ? `<button type="button" class="btn sm" data-feedback="${esc(w.writer)}">${icon('copy')}<span>Copy feedback</span></button>` : ''}</div></td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="card empty-state"><h3>No checks in the last ${ui.wdays} days</h3><p>Writers appear here after their first pitch or article is checked.</p></div>`}</div>`;
 }
 
 // ---------- rules ----------
@@ -281,19 +426,27 @@ async function pageRules() {
 }
 
 // ---------- messages / activity ----------
+// WhatsApp's *bold* and _italic_ as they look on the phone, and links that open.
+const waHtml = t => esc(t).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,:]|$)/gm, '$1<i>$2</i>').replace(/https?:\/\/[^\s<]*[^\s<.,:;!?)]/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 async function pageMessages() {
   if (!ui.state) ui.state = await api('/api/state');
   const { messages } = await api('/api/messages');
+  const shown = ui.msgFilter === 'failed' ? messages.filter(m => m.status === 'failed') : messages;
+  const failed = messages.filter(m => m.status === 'failed').length;
   const st = m => (m.status === 'sent' ? '<span class="tag clear">Sent</span>' : m.status === 'failed' ? '<span class="tag problem">Failed</span>' : `<span class="tag neutral">${esc(m.status)}</span>`);
-  return `<header class="head"><div><h1>Messages</h1><p>Everything sent to WhatsApp, newest first.</p></div></header>
-  ${messages.length ? `<div class="msgs">${messages.map(m => `<article class="card msg"><div class="msg-head">${st(m)}<span class="num">${when(m.at)}</span><span>${esc(m.kind.replace('_', ' '))}</span>${m.site ? site(m.site) : ''}${m.status === 'failed' ? `<button type="button" class="btn sm" data-resend="${m.id}">${icon('send')}Send again</button>` : ''}</div>${m.error ? `<p class="status-line bad">${esc(m.error)}</p>` : ''}<p class="wa">${esc(m.text)}</p></article>`).join('')}</div>`
-    : '<div class="card empty-state"><h3>No messages yet</h3><p>Alerts appear here as they are sent. Settings has a button to send a test message.</p></div>'}`;
+  const seg = `<div class="seg" role="radiogroup" aria-label="Show"><button type="button" role="radio" aria-checked="${!ui.msgFilter}" data-msgf="">All</button><button type="button" role="radio" aria-checked="${ui.msgFilter === 'failed'}" data-msgf="failed">Failed <span class="num muted">${failed}</span></button></div>`;
+  return `<header class="head"><div><h1>Messages</h1><p>Everything sent to WhatsApp, newest first, as it looks on the phone.</p></div><div class="head-actions">${seg}</div></header>
+  <div data-part="msgs">${shown.length ? `<div class="msgs">${shown.map(m => `<article class="card msg"><div class="msg-head">${st(m)}<span class="num">${when(m.at)}</span><span>${esc(m.kind.replace('_', ' '))}</span>${m.site ? site(m.site) : ''}<span class="msg-actions">${m.check_id ? `<button type="button" class="btn ghost sm" data-open="${m.check_id}">${icon('external')}Open story</button>` : ''}${m.status === 'failed' ? `<button type="button" class="btn sm" data-resend="${m.id}">${icon('send')}Send again</button>` : ''}</span></div>${m.error ? `<p class="status-line bad">${esc(m.error)}</p>` : ''}<p class="wa">${waHtml(m.text)}</p></article>`).join('')}</div>`
+    : `<div class="card empty-state"><h3>${ui.msgFilter ? 'No failed messages' : 'No messages yet'}</h3><p>${ui.msgFilter ? 'Every message went through.' : 'Alerts appear here as they are sent. Settings has a button to send a test message.'}</p></div>`}</div>`;
 }
 async function pageActivity() {
   const { events } = await api('/api/events');
-  return `<header class="head"><div><h1>Activity</h1><p>What the monitor did, and anything that went wrong.</p></div></header>
-  <div class="card table-card"><table class="t"><caption class="sr-only">Activity log</caption><thead><tr><th scope="col">When</th><th scope="col">Level</th><th scope="col">What happened</th></tr></thead><tbody>
-  ${events.map(e => `<tr><td class="num muted">${when(e.at)}</td><td>${e.level === 'error' ? '<span class="tag problem">Error</span>' : '<span class="tag neutral">Info</span>'}</td><td>${esc(e.text)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Nothing yet.</td></tr>'}</tbody></table></div>`;
+  const shown = ui.actFilter === 'error' ? events.filter(e => e.level === 'error') : events;
+  const errs = events.filter(e => e.level === 'error').length;
+  const seg = `<div class="seg" role="radiogroup" aria-label="Show"><button type="button" role="radio" aria-checked="${!ui.actFilter}" data-actf="">All</button><button type="button" role="radio" aria-checked="${ui.actFilter === 'error'}" data-actf="error">Errors <span class="num muted">${errs}</span></button></div>`;
+  return `<header class="head"><div><h1>Activity</h1><p>What the monitor did, and anything that went wrong.</p></div><div class="head-actions">${seg}</div></header>
+  <div data-part="events"><div class="card table-card"><table class="t"><caption class="sr-only">Activity log</caption><thead><tr><th scope="col">When</th><th scope="col">Level</th><th scope="col">What happened</th></tr></thead><tbody>
+  ${shown.map(e => `<tr><td class="num muted">${when(e.at)}</td><td>${e.level === 'error' ? '<span class="tag problem">Error</span>' : '<span class="tag neutral">Info</span>'}</td><td>${esc(e.text)}</td></tr>`).join('') || `<tr><td colspan="3" class="muted">${ui.actFilter ? 'No errors.' : 'Nothing yet.'}</td></tr>`}</tbody></table></div></div>`;
 }
 
 // ---------- settings ----------
@@ -310,11 +463,11 @@ async function pageSettings() {
   const sw = (k, label, hint) => `<div class="switch-row"><span class="text"><span class="label" id="l-${k}">${label}</span>${hint ? `<span class="hint">${hint}</span>` : ''}</span><button type="button" class="switch" role="switch" aria-checked="${Boolean(s[k])}" aria-labelledby="l-${k}" data-sw="${k}"></button></div>`;
   const section = (id, title, sub, body) => `<section class="card section" id="sec-${id}" aria-labelledby="h-${id}"><div class="card-head"><h2 id="h-${id}">${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><div class="fields">${body}</div></section>`;
   const sections = [
+    ['mine', 'My writers', 'Stories by these writers get a Mine badge, sort first on the Desk and say (Mine) on WhatsApp. A writer counts if their name contains one of these.',
+      `<div class="field"><label for="f-myWriters">Names</label><input class="input" id="f-myWriters" data-k="myWriters" data-list value="${esc(s.myWriters.join(', '))}" autocomplete="off" spellcheck="false"><span class="hint">Separate names with commas, for example Sadik, Tawhid, Sayed.</span><span class="err" data-err="myWriters"></span></div>`],
     ['board', 'Gamurs board', 'Where the cards come from.', `<div class="grid2">${text('boardUrl', 'Board address', '', 'url', 'https://writer-board.gamurs.group')}${text('boardToken', 'Feed token', 'The PDC Monitor feed token from the board\'s Admin page.', 'password')}</div>`],
     ['ai', 'AI keys', 'Providers are tried in the order below; within each, keys are tried in order. A Cloudflare account whose free 10,000 neurons are used up rests until 00:00 UTC, a rate-limited key rests for 2 minutes and a refused key for 30, while the next one takes over.',
-      `<div class="field"><label for="f-aiOrder">Order</label><select class="input" id="f-aiOrder" data-k="aiOrder">${['mimo,gemini,cloudflare', 'mimo,cloudflare,gemini', 'gemini,mimo,cloudflare', 'gemini,cloudflare,mimo', 'cloudflare,mimo,gemini', 'cloudflare,gemini,mimo']
-         .map(o => `<option value="${o}"${o === s.aiOrder ? ' selected' : ''}>${o.split(',').map(p => ({ mimo: 'MiMo', gemini: 'Gemini', cloudflare: 'Cloudflare' })[p]).join(', then ')}</option>`).join('')}</select>
-         <span class="hint">MiMo V2.6 Flash (paid, about $0.004 an article with thinking off) is the strongest; Gemini Flash-Lite (about 500 free requests a day per Google project) and Cloudflare (10,000 free neurons a day per account) are free.</span><span class="err" data-err="aiOrder"></span></div><hr class="divider">
+      `${orderList(s.aiOrder)}<hr class="divider">
        ${keyList('cloudflareKeys', 'Cloudflare Workers AI keys', s.cloudflareKeys)}
        <div class="models-head"><span class="hint">${ui.cfModels.models.length ? `${plural(ui.cfModels.models.length, 'text model')} from Cloudflare${ui.cfModels.at ? `, listed ${ago(ui.cfModels.at)}` : ''}. Costs are estimates for one article check.` : esc(ui.cfModels.error || 'Cloudflare\'s model list couldn\'t be read.')}</span>${s.cloudflareKeys.length ? `<button type="button" class="btn ghost sm" id="refresh-models">${icon('refresh')}Refresh list</button>` : ''}</div>
        ${ui.cfModels.models.length ? `${modelPicker('cloudflareModel', 'Cloudflare model', 'Full review of each pitch and article.', s.cloudflareModel)}${modelPicker('cloudflareFactModel', 'Cloudflare fact-check model', 'Checks each headline claim against its source. A stronger model is worth it here.', s.cloudflareFactModel)}`
@@ -353,7 +506,7 @@ function keyList(k, label, keys) {
     : x.at ? `<span class="dot ${x.ok ? 'ok' : 'bad'}" aria-hidden="true"></span>${esc(x.ok ? `Worked ${ago(x.at)}` : `${x.error}, ${ago(x.at)}`)}` : 'Not used yet');
   return `<div class="field"><span class="label" id="l-${k}">${label}</span>${cf ? '<span class="hint">Each Cloudflare account gives 10,000 free neurons a day. Make an API token with the Workers AI permission (My Profile, API Tokens), and copy the Account ID from the account home page.</span>' : ''}<div class="keys" data-keys="${k}" role="group" aria-labelledby="l-${k}">
     ${keys.map(x => `<div class="key-row" data-key-i="${x.i}"><span class="avatar num" aria-hidden="true">${x.i + 1}</span><span class="k">${name(x)}</span>${cf ? usageMeter(x.usage) : ''}
-      <span class="st">${st(x)}</span>
+      ${x.spend ? `<span class="usage num" title="Estimated from the tokens MiMo reports, at Xiaomi's list price. Resets at 00:00 UTC.">$${x.spend.usd.toFixed(x.spend.usd < 1 ? 3 : 2)} today, ${plural(x.spend.calls, 'call')}</span>` : ''}<span class="st">${st(x)}</span>
       <button type="button" class="btn ghost sm" data-key-remove="${k}:${x.i}" aria-label="Remove ${name(x)}">${icon('trash')}Remove</button></div>`).join('') || '<p class="hint">No keys yet.</p>'}
     <div class="keys" data-new-keys="${k}"></div>
     <div class="key-add">${cf ? `<label class="sr-only" for="add-${k}-acct">Account ID</label><input class="input" id="add-${k}-acct" placeholder="Account ID" autocomplete="off" spellcheck="false">` : ''}<label class="sr-only" for="add-${k}">New ${cf ? 'API token' : label.replace(/s$/, '')}</label><input class="input" id="add-${k}" type="password" placeholder="${cf ? 'API token' : 'Paste a key'}" autocomplete="off" spellcheck="false"><button type="button" class="btn" data-key-add="${k}">${icon('plus')}Add</button></div>
@@ -368,18 +521,23 @@ function pendingKey(k) {
   if (!CF_KEY.test(key)) throw Object.assign(new Error('A Cloudflare key needs the 32-character Account ID and the whole API token'), { errors: { [k]: 'Needs the 32-character Account ID and the whole API token' } });
   return key;
 }
-// The Cloudflare model picker: a native select of Cloudflare's live list, and a card with the
+// The Cloudflare model picker: a listbox of Cloudflare's live list, and a card with the
 // selected model's cost, strengths and weaknesses for this job.
 const cfModel = id => ui.cfModels?.models.find(m => m.id === id);
-function modelOption(m, value) {
-  const bits = [m.checksPerDay != null ? `about ${m.checksPerDay} checks a day` : 'price unknown', m.vision && 'reads images', m.reasoning && 'reasoning', m.beta && 'beta'].filter(Boolean).join(', ');
-  return `<option value="${esc(m.id)}"${m.id === value ? ' selected' : ''}>${esc(m.short)} (${esc(bits)})</option>`;
-}
+const modelDesc = m => [m.checksPerDay != null ? `about ${m.checksPerDay} checks a day` : 'price unknown', m.vision && 'reads images', m.reasoning && 'reasoning', m.beta && 'beta'].filter(Boolean).join(', ');
 function modelPicker(k, label, hint, value) {
-  const models = ui.cfModels.models;
-  const current = cfModel(value) ? '' : `<option value="${esc(value)}" selected>${esc(value)} (not in Cloudflare's list)</option>`;
-  return `<div class="field model-pick"><label for="f-${k}">${label}</label><select class="input" id="f-${k}" data-k="${k}" data-model-pick="${k}">${current}${models.map(m => modelOption(m, value)).join('')}</select>
-    <span class="hint">${hint}</span><span class="err" data-err="${k}"></span><div data-model-info="${k}">${modelInfo(k, value)}</div></div>`;
+  const opts = [...(cfModel(value) ? [] : [{ value, label: value, desc: 'Not in Cloudflare\'s list' }]), ...ui.cfModels.models.map(m => ({ value: m.id, label: m.short, desc: modelDesc(m) }))];
+  return `<div class="model-pick">${listbox(k, label, opts, value, { hint, attrs: `data-k="${k}" data-model-pick="${k}"` })}<div data-model-info="${k}">${modelInfo(k, value)}</div></div>`;
+}
+// AI order: the three providers as a list with move up / move down.
+const PNAME = { mimo: 'MiMo', gemini: 'Gemini', cloudflare: 'Cloudflare' };
+const PDESC = { mimo: 'Paid, the strongest. About $0.004 an article with thinking off.', gemini: 'Free, about 500 requests a day per Google project.', cloudflare: 'Free, 10,000 neurons a day per account.' };
+function orderList(v) {
+  const o = String(v || 'mimo,gemini,cloudflare').split(',');
+  return `<div class="field" data-order-field><span class="label" id="l-aiOrder">Order</span><input type="hidden" data-k="aiOrder" id="f-aiOrder" value="${esc(o.join(','))}">
+    <ol class="order-list" aria-labelledby="l-aiOrder">${o.map((p, i) => `<li><span class="avatar num" aria-hidden="true">${i + 1}</span><span class="order-text"><b>${PNAME[p]}</b><span class="hint">${PDESC[p]}</span></span>
+      <button type="button" class="btn ghost sm icon-only" data-order="${p}:-1" aria-label="Move ${PNAME[p]} up"${i === 0 ? ' disabled' : ''}>${icon('up')}</button><button type="button" class="btn ghost sm icon-only" data-order="${p}:1" aria-label="Move ${PNAME[p]} down"${i === o.length - 1 ? ' disabled' : ''}>${icon('down')}</button></li>`).join('')}</ol>
+    <span class="hint">The first provider with a working key answers; if it fails or runs out, the next one takes over.</span><span class="err" data-err="aiOrder"></span></div>`;
 }
 function modelInfo(k, id) {
   const m = cfModel(id);
@@ -410,6 +568,12 @@ async function openDetail(id) {
     await loadRules();
     if (!ui.state) ui.state = await api('/api/state');
     const c = ui.detail = await api(`/api/check/${id}`);
+    // Opened counts as seen: the dot on the Desk goes away.
+    if (!c.seen) {
+      api(`/api/check/${id}/seen`, { method: 'POST' }).catch(() => {});
+      const r = ui.state?.needs?.find(x => x.id === id); if (r) r.seen = true;
+      document.querySelector(`[data-open="${id}"] .unseen`)?.remove();
+    }
     panel.innerHTML = detailHtml(c);
     $('[data-close]', panel).focus();
   } catch (e) { panel.innerHTML = `<div class="drawer-head"><div class="drawer-top"><span></span><button type="button" class="btn ghost icon-only" data-close aria-label="Close">${icon('x')}</button></div><h2 id="panel-title">This check couldn't load</h2><p class="muted">${esc(e.message)}</p></div>`; }
@@ -480,12 +644,12 @@ function detailHtml(c) {
   const text = c.kind === 'article' && Array.isArray(i.body) && i.body.length ? markArticle(i.body, c.findings) : null;
   const problems = shown.filter(x => x.f.severity === 'problem'), checks = shown.filter(x => x.f.severity !== 'problem');
   const actions = `<div class="btn-row">
-    ${c.status === 'done' && c.verdict !== 'clear' ? (c.dismissed ? `<button type="button" class="btn" data-undismiss="${c.id}" aria-keyshortcuts="U">${icon('undo')}Back to Needs you</button>` : `<button type="button" class="btn primary" data-dismiss="${c.id}" aria-keyshortcuts="F">${icon('done')}Mark as fine</button>`) : ''}
+    ${c.status === 'done' && c.verdict !== 'clear' ? (c.dismissed ? `<button type="button" class="btn" data-undismiss="${c.id}" aria-keyshortcuts="U">${icon('undo')}Back to Needs you</button>` : `<button type="button" class="btn primary" data-dismiss="${c.id}" aria-keyshortcuts="F" title="Handled: take it off the Desk and open the next one">${icon('done')}Done</button>`) : ''}
     <a class="btn" href="${esc(c.card.url)}" target="_blank" rel="noopener">${icon('external')}Card</a>
     ${i.link ? `<a class="btn" href="${esc(i.link)}" target="_blank" rel="noopener">${icon('external')}Article</a>` : ''}
     ${c.card.editUrl ? `<a class="btn" href="${esc(c.card.editUrl)}" target="_blank" rel="noopener">${icon('external')}Edit</a>` : ''}
     <button type="button" class="btn ghost" data-recheck="${c.id}" aria-keyshortcuts="R">${icon('refresh')}Recheck</button>
-    ${vis(c.findings).length ? `<button type="button" class="btn ghost" data-copy aria-keyshortcuts="C">${icon('copy')}<span>Copy issues</span></button>` : ''}</div>`;
+    ${vis(c.findings).length ? `<button type="button" class="btn ghost" data-copy aria-keyshortcuts="C">${icon('copy')}<span>Copy issues</span></button><button type="button" class="btn ghost" data-msg-writer>${icon('message')}<span>Message for writer</span></button>` : ''}</div>`;
   const diff = c.diff && c.status === 'done' && (c.diff.fixed.length || c.diff.added.length) ? `<span class="tag clear">${c.diff.fixed.length} fixed</span><span class="tag neutral">${c.diff.added.length} new</span><span>since the last check</span>` : '';
   const status = c.status === 'done' ? `${sevTag(c.dismissed ? 'clear' : c.verdict)}<span>${esc(countText(c.findings))}, checked ${ago(c.finishedAt)}</span>${c.dismissed ? '<span class="tag neutral">Marked as fine</span>' : ''}${diff}`
     : `<span class="tag neutral">${STATUS[c.status] || c.status}</span>${c.error ? `<span>${esc(c.error)}</span>` : ''}`;
@@ -504,11 +668,47 @@ function detailHtml(c) {
     <dt>Checked by</dt><dd>${checkedBy}</dd></dl></div></section>` : '';
   const pending = c.kind === 'article' && c.status !== 'done' ? `<section class="card"><div class="card-body"><dl class="facts"><dt>Edit link</dt><dd>${esc(c.card.editUrl || 'None')}</dd><dt>Publish link</dt><dd>${esc(c.card.publishUrl || 'None')}</dd></dl></div></section>` : '';
   const msgs = (c.messages || []).map(m => `<article class="card msg"><div class="msg-head">${m.status === 'sent' ? '<span class="tag clear">Sent</span>' : `<span class="tag ${m.status === 'failed' ? 'problem' : 'neutral'}">${esc(m.status)}</span>`}<span class="num">${when(m.at)}</span></div><p class="wa">${esc(m.text)}</p></article>`).join('');
-  return `<div class="drawer-head"><div class="drawer-top"><div class="crumbs">${site(c.card.site)}<span class="sep" aria-hidden="true">/</span><span>${KIND[c.kind]}</span><span class="sep" aria-hidden="true">/</span>${who(c.card.writer)}${c.card.list ? `<span class="sep" aria-hidden="true">/</span><span>${esc(c.card.list)}</span>` : ''}</div><button type="button" class="btn ghost icon-only" data-close aria-label="Close">${icon('x')}</button></div>
+  const pos = navPos(c.id);
+  const nav = `<div class="drawer-nav">${pos.i >= 0 ? `<span class="pos num">${pos.i + 1} of ${pos.n}</span><button type="button" class="btn ghost icon-only" data-step="-1" aria-label="Previous story" aria-keyshortcuts="K"${pos.prev ? '' : ' disabled'}>${icon('up')}</button><button type="button" class="btn ghost icon-only" data-step="1" aria-label="Next story" aria-keyshortcuts="J"${pos.next ? '' : ' disabled'}>${icon('down')}</button>` : ''}<button type="button" class="btn ghost icon-only" data-close aria-label="Close">${icon('x')}</button></div>`;
+  return `<div class="drawer-head"><div class="drawer-top"><div class="crumbs">${site(c.card.site)}<span class="sep" aria-hidden="true">/</span><span>${KIND[c.kind]}</span><span class="sep" aria-hidden="true">/</span>${who(c.card.writer)}${c.card.list ? `<span class="sep" aria-hidden="true">/</span><span>${esc(c.card.list)}</span>` : ''}</div>${nav}</div>
     <h2 id="panel-title">${esc(i.title || c.card.title)}</h2><div class="drawer-status">${status}</div>${actions}</div>
     <div class="drawer-body">${group('Problems', problems, 'problem')}${group('To check', checks, 'check')}
       ${!shown.length && c.status === 'done' ? `<div class="card empty-state"><span class="badge-ic">${icon('done')}</span><h3>No issues found</h3><p>${hidden.length ? 'Everything left was marked Not an issue.' : 'Every rule the monitor can check passed.'}</p></div>` : ''}
-      ${fixedGroup}${hiddenGroup}${articleText}${article}${pitch}${pending}${msgs ? `<section aria-labelledby="h-m"><div class="group-title" id="h-m">WhatsApp</div><div class="msgs">${msgs}</div></section>` : ''}</div>`;
+      ${fixedGroup}${hiddenGroup}${c.status === 'done' ? checksRunHtml(c) : ''}${articleText}${article}${pitch}${pending}${msgs ? `<section aria-labelledby="h-m"><div class="group-title" id="h-m">WhatsApp</div><div class="msgs">${msgs}</div></section>` : ''}</div>`;
+}
+// Where this check sits in the list it was opened from, for Previous / Next and "3 of 24".
+function navPos(id) { const o = ui.order || [], i = o.indexOf(id); return { i, n: o.length, prev: o[i - 1], next: o[i + 1] }; }
+// Every rule for this kind of check and what happened to it: flagged, passed, not checked
+// (and why), or not checkable from outside.
+function checksRun(c) {
+  const i = c.info || {};
+  const imageUnseen = i.sawImage === false || (i.sawImage === undefined && (!i.image || /image wasn/.test(i.aiNote || '')));
+  return Object.entries(RULES).map(([id, r]) => ({ id, ...r })).filter(r => r.stage === c.kind || r.stage === 'both').map(r => {
+    const fs = c.findings.filter(f => f.rule === r.id), v = fs.filter(f => !f.hidden);
+    if (v.length) return { r, st: v.some(f => f.severity === 'problem') ? 'problem' : 'check', at: c.findings.indexOf(v[0]) };
+    if (fs.length) return { r, st: 'hidden', why: 'Marked Not an issue' };
+    if (r.by === 'manual') return { r, st: 'manual', why: 'Needs WordPress or the board itself' };
+    if (r.id === 'headline.source-only') return i.factEngine ? { r, st: 'pass' } : { r, st: 'skip', why: 'The source couldn\'t be read in full, so the headline wasn\'t fact-checked' };
+    if (r.by === 'ai' && !i.engine) return { r, st: 'skip', why: 'The AI didn\'t run on this check' };
+    if (r.by === 'ai' && c.kind === 'article' && r.id.startsWith('image.') && imageUnseen) return { r, st: 'skip', why: 'The featured image wasn\'t looked at' };
+    return { r, st: 'pass' };
+  });
+}
+function checksRunHtml(c) {
+  const all = checksRun(c), of = st => all.filter(x => st.includes(x.st));
+  const flagged = of(['problem', 'check']), passed = of(['pass']), skipped = of(['skip', 'hidden']), manual = of(['manual']);
+  const by = r => `<span class="tag neutral">${r.by === 'ai' ? 'AI' : r.by === 'code' ? 'Code' : 'Manual'}</span>`;
+  const item = x => `<li class="run-item"><span class="sev ${x.st === 'pass' ? 'clear' : x.st === 'problem' || x.st === 'check' ? x.st : 'wait'}">${icon(x.st === 'pass' ? 'done' : x.st === 'problem' ? 'problem' : x.st === 'check' ? 'check' : 'wait', x.st === 'pass' ? 'Passed' : x.st === 'problem' ? 'Problem' : x.st === 'check' ? 'To check' : 'Not checked')}</span>
+    <span class="run-text">${x.at !== undefined ? `<a href="#f-${x.at}" data-goto="f-${x.at}">${esc(x.r.title)}</a>` : esc(x.r.title)}${x.why ? `<span class="why">${esc(x.why)}</span>` : ''}</span>${by(x.r)}</li>`;
+  const group = (title, list, open, cols) => (list.length ? `<details class="run-group"${open ? ' open' : ''}><summary>${icon('down')}${title} <span class="muted num">${list.length}</span></summary><ul class="run-list${cols ? ' cols' : ''}">${list.map(item).join('')}</ul></details>` : '');
+  return `<section class="card checks-run" aria-labelledby="h-runs"><div class="card-head"><h2 id="h-runs">Checks run</h2><span class="meta-r num">${passed.length} passed, ${flagged.length} flagged${skipped.length ? `, ${skipped.length} not checked` : ''}</span></div>
+    ${group('Flagged', flagged, true)}${group('Passed', passed, true, true)}${group('Not checked', skipped, true)}${group('Can\'t be checked automatically', manual, false, true)}</section>`;
+}
+// A message for the writer about this one story: each issue with what was found and the fix.
+function writerMsg(c) {
+  const first = String(c.card.writer || '').split(/[\s,]+/)[0] || 'there';
+  const items = vis(c.findings).map((f, n) => [`${n + 1}. ${ruleTitle(f.rule)}`, f.evidence && `   Found: ${f.evidence}`, f.fix && `   Fix: ${f.fix}`, RULES[f.rule]?.quote && `   Guide: "${RULES[f.rule].quote}"`].filter(Boolean).join('\n'));
+  return [`Hi ${first}, a few notes on "${c.info?.title || c.card.title}"${c.info?.link ? ` (${c.info.link})` : ''}:`, '', items.join('\n\n'), '', 'Could you fix these? Thanks!'].join('\n');
 }
 const issuesText = c => [`${siteOf(c.card.site).label} ${KIND[c.kind]}: "${c.card.title}"`, ...vis(c.findings).map((f, n) => `${n + 1}. ${VERDICT[f.severity]}: ${ruleTitle(f.rule)}${f.evidence ? `\n   Found: ${f.evidence}` : ''}${f.note ? `\n   ${f.note}` : ''}${f.fix ? `\n   Fix: ${f.fix}` : ''}${RULES[f.rule]?.quote ? `\n   Guide: "${RULES[f.rule].quote}"` : ''}`)].join('\n');
 // A message for a writer: their most common issues, each with the guide line, a real example and its fix.
@@ -523,7 +723,8 @@ function feedbackText(w) {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-open],[data-close],[data-fkind],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-copy-fix],[data-not-issue],[data-fhide],[data-fforever],[data-funhide],[data-locate],[data-feedback],[data-ignore-remove],[data-model-try],#refresh-models,[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#test-digest,#show-keys,#scrim,#theme');
+  if (e.target.closest('.row-check') || e.target.closest('.lb-wrap')) return; // select boxes and listboxes have their own handlers
+  const t = e.target.closest('#toast-undo,#toast-x,#more,[data-more-link],[data-done],[data-undone],[data-bulk-done],[data-bulk-undone],[data-sel-clear],[data-done-all],[data-dtab],[data-fmine],[data-more-desk],[data-clear-filters],[data-lmine],[data-lclear],[data-more-list],[data-lbulk-done],[data-lbulk-undone],[data-lsel-clear],[data-wdays],[data-msgf],[data-actf],[data-step],[data-msg-writer],[data-goto],[data-order],[data-open],[data-close],[data-fkind],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-copy-fix],[data-not-issue],[data-fhide],[data-fforever],[data-funhide],[data-locate],[data-feedback],[data-ignore-remove],[data-model-try],#refresh-models,[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#test-digest,#show-keys,#scrim,#theme');
   if (!t) return;
   const d = t.dataset;
   if (t.id === 'theme') {
@@ -532,6 +733,33 @@ document.addEventListener('click', async e => {
     return renderShell();
   }
   if (t.id === 'scrim' || 'close' in d) return closeDetail();
+  if (t.id === 'toast-x') return hideToast();
+  if (t.id === 'toast-undo') { const u = ui.undo; hideToast(); if (u) await u(); return; }
+  if (t.id === 'more') return showMore();
+  if ('moreLink' in d) { $('#more-sheet')?.close(); return; }
+  if (d.step) { const pos = navPos(ui.detail?.id), go = Number(d.step) > 0 ? pos.next : pos.prev; if (go) location.hash = `#/check/${go}`; return; }
+  if (d.goto) { e.preventDefault(); document.getElementById(d.goto)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); return; }
+  if (d.order) {
+    const [prov, dir] = d.order.split(':'), input = $('#f-aiOrder'), o = input.value.split(','), i = o.indexOf(prov), j = i + Number(dir);
+    if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    t.closest('[data-order-field]').outerHTML = orderList(o.join(','));
+    ($(`[data-order="${d.order}"]:not([disabled])`) || $(`[data-order^="${prov}:"]:not([disabled])`))?.focus();
+    say(`${PNAME[prov]} is now number ${j + 1}. Press Save changes to keep it.`);
+    return;
+  }
+  if ('dtab' in d) { ui.filter.tab = d.dtab; ui.filter.limit = 100; ui.sel.clear(); return render(); }
+  if ('fmine' in d) { ui.filter.mine = !ui.filter.mine; ui.filter.limit = 100; ui.sel.clear(); return render(); }
+  if ('clearFilters' in d) { Object.assign(ui.filter, { kind: '', site: '', q: '', mine: false, limit: 100 }); ui.sel.clear(); const q = $('#dq'); if (q) q.value = ''; return render(); }
+  if ('moreDesk' in d) { ui.filter.limit += 100; return render(); }
+  if ('selClear' in d) { ui.sel.clear(); return render(); }
+  if ('lmine' in d) { ui.list.mine = !ui.list.mine; ui.list.limit = 100; return render(); }
+  if ('lclear' in d) { ui.list = { ...LIST0 }; ui.lsel.clear(); location.hash = '#/checks'; return render(); }
+  if ('moreList' in d) { ui.list.limit += 100; return render(); }
+  if ('lselClear' in d) { ui.lsel.clear(); return render(); }
+  if (d.wdays) { ui.wdays = Number(d.wdays); return render(); }
+  if ('msgf' in d) { ui.msgFilter = d.msgf; return render(); }
+  if ('actf' in d) { ui.actFilter = d.actf; return render(); }
   if (t.id === 'show-keys') return showKeys();
   if (d.notIssue) { const p = $(`#ni-${d.notIssue}`), open = p.hidden; p.hidden = !open; t.setAttribute('aria-expanded', open); if (open) $(`#ni-text-${d.notIssue}`)?.focus(); return; }
   if (d.locate) {
@@ -553,12 +781,12 @@ document.addEventListener('click', async e => {
   if (d.open) { location.hash = `#/check/${d.open}`; return; }
   if (d.jump) { e.preventDefault(); document.getElementById(d.jump)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
   if (t.matches('[role="radio"]')) t.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]').forEach(r => r.setAttribute('aria-checked', r === t));
-  if ('fkind' in d) { ui.filter.kind = d.fkind; return render(); }
-  if ('fsite' in d) { ui.filter.site = ui.filter.site === d.fsite ? '' : d.fsite; return render(); }
-  if ('lverdict' in d) { ui.list.verdict = d.lverdict; return render(); }
-  if ('lkind' in d) { ui.list.kind = d.lkind; return render(); }
-  if (d.lsiteToggle) { ui.list.site = ui.list.site === d.lsiteToggle ? '' : d.lsiteToggle; return render(); }
-  if (d.writer) { ui.list = { q: d.writer, verdict: '', kind: '', site: '' }; location.hash = '#/checks'; return; }
+  if ('fkind' in d) { ui.filter.kind = d.fkind; ui.filter.limit = 100; ui.sel.clear(); return render(); }
+  if ('fsite' in d) { ui.filter.site = ui.filter.site === d.fsite ? '' : d.fsite; ui.filter.limit = 100; ui.sel.clear(); return render(); }
+  if ('lverdict' in d) { ui.list.verdict = d.lverdict; ui.list.limit = 100; return render(); }
+  if ('lkind' in d) { ui.list.kind = d.lkind; ui.list.limit = 100; return render(); }
+  if (d.lsiteToggle) { ui.list.site = ui.list.site === d.lsiteToggle ? '' : d.lsiteToggle; ui.list.limit = 100; return render(); }
+  if (d.writer) { ui.list = { ...LIST0, writer: d.writer }; ui.lsel.clear(); location.hash = '#/checks'; return; }
   if (d.guide) { ui.rulesGuide = d.guide; return render(); }
   if (d.sw) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); draft.switches[d.sw] = on; return; }
   if (d.siteSw) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); draft.sites[d.siteSw] = { ...(draft.sites[d.siteSw] || {}), enabled: on }; return; }
@@ -583,7 +811,17 @@ document.addEventListener('click', async e => {
   }
   const busy = async (fn, done) => { t.setAttribute('aria-busy', 'true'); t.disabled = true; try { await fn(); if (done) say(done); } catch (err) { say(err.message); alertIn(t, err.message); } finally { t.removeAttribute('aria-busy'); t.disabled = false; } };
   if (d.recheck) return busy(async () => { await api(`/api/check/${d.recheck}/recheck`, { method: 'POST' }); ui.detail = null; await openDetail(Number(d.recheck)); }, 'Recheck started');
-  if (d.dismiss || d.undismiss) return busy(async () => { const id = d.dismiss || d.undismiss; await api(`/api/check/${id}/${d.dismiss ? 'dismiss' : 'undismiss'}`, { method: 'POST' }); ui.detail = null; await openDetail(Number(id)); render(); }, d.dismiss ? 'Marked as fine' : 'Back in Needs you');
+  // Done in the drawer: off the Desk, then straight on to the next story (or close at the end).
+  if (d.dismiss) return busy(async () => { const id = Number(d.dismiss), { next, prev } = navPos(id); await markDone([id]); const go = next || prev; if (go) location.hash = `#/check/${go}`; else closeDetail(); });
+  if (d.undismiss) return busy(async () => { const id = Number(d.undismiss); await markUndone([id]); ui.detail = null; await openDetail(id); });
+  if (d.done) return busy(() => markDone([Number(d.done)]));
+  if (d.undone) return busy(() => markUndone([Number(d.undone)]));
+  if ('bulkDone' in d) return busy(() => markDone([...ui.sel]));
+  if ('bulkUndone' in d) return busy(() => markUndone([...ui.sel]));
+  if ('doneAll' in d) return busy(() => markDone(null, { kind: ui.filter.kind, site: ui.filter.site, q: ui.filter.q, mine: ui.filter.mine ? '1' : '' }));
+  if ('lbulkDone' in d) return busy(() => markDone([...ui.lsel]));
+  if ('lbulkUndone' in d) return busy(() => markUndone([...ui.lsel]));
+  if ('msgWriter' in d) return busy(async () => { await copyText(writerMsg(ui.detail)); t.querySelector('span').textContent = 'Copied'; }, 'Message for the writer copied');
   if ('copy' in d) return busy(async () => { await copyText(issuesText(ui.detail)); t.querySelector('span').textContent = 'Copied'; }, 'Issues copied');
   if (d.copyFix) return busy(async () => { await copyText(ui.detail.findings[Number(d.copyFix)].fix); t.querySelector('span').textContent = 'Copied'; }, 'Fix copied');
   if (d.feedback) return busy(async () => { await copyText(feedbackText(ui.writers.find(w => w.writer === d.feedback))); t.querySelector('span').textContent = 'Copied'; }, 'Feedback copied');
@@ -617,6 +855,7 @@ function alertIn(t, msg) { const s = t.parentElement?.querySelector('.status-lin
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#panel').hidden) closeDetail();
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-open],tr[data-writer]')) { e.preventDefault(); e.target.click(); }
+  if (e.key === 'Escape' && !$('#toast').hidden && $('#panel').hidden) hideToast();
   if (e.key === 'Enter' && e.target.matches('[id^="add-"]')) { e.preventDefault(); $(`[data-key-add="${e.target.id.slice(4).replace(/-acct$/, '')}"]`)?.click(); }
   if (e.key === 'Enter' && e.target.matches('[id^="ni-text-"]')) { e.preventDefault(); $(`[data-fforever="${e.target.id.slice(8)}"]`)?.click(); }
   if (e.key === 'Tab' && !$('#panel').hidden) { // keep focus inside the open drawer
@@ -625,18 +864,56 @@ document.addEventListener('keydown', e => {
   }
 });
 let qTimer;
-document.addEventListener('change', e => {
+document.addEventListener('lbchange', e => {
   const k = e.target.dataset?.modelPick;
   if (k) $(`[data-model-info="${k}"]`).innerHTML = modelInfo(k, e.target.value);
+  if ('lwriter' in e.target.dataset) { ui.list.writer = e.target.value; ui.list.limit = 100; render(); }
+});
+document.addEventListener('change', e => {
+  const t = e.target, d = t.dataset || {};
+  if (d.sel) { const id = Number(d.sel); if (t.checked) ui.sel.add(id); else ui.sel.delete(id); return render(); }
+  if ('selAll' in d) { if (t.checked) ui.order.forEach(id => ui.sel.add(id)); else ui.sel.clear(); return render(); }
+  if (d.lsel) { const id = Number(d.lsel); if (t.checked) ui.lsel.add(id); else ui.lsel.delete(id); return render(); }
+  if (d.ldate) { ui.list[d.ldate] = t.value; ui.list.limit = 100; return render(); }
 });
 document.addEventListener('input', e => {
-  if (e.target.id === 'q') { clearTimeout(qTimer); qTimer = setTimeout(async () => { ui.list.q = e.target.value; await render(); const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 300); }
+  if (e.target.id === 'q' || e.target.id === 'dq') {
+    const id = e.target.id;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(async () => {
+      if (id === 'q') { ui.list.q = e.target.value; ui.list.limit = 100; } else { ui.filter.q = e.target.value; ui.filter.limit = 100; ui.sel.clear(); }
+      await render(); const q = $(`#${id}`); q.focus(); q.setSelectionRange(q.value.length, q.value.length);
+    }, 300);
+  }
 });
+// A picture that fails to load becomes a quiet placeholder instead of broken-image text.
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img.tagName !== 'IMG' || img.dataset.failed) return;
+  img.dataset.failed = '1';
+  img.outerHTML = img.classList.contains('thumb') ? `<span class="thumb" title="The image couldn't load">${icon('imageOff')}</span>` : `<div class="no-image">${icon('imageOff')}<span>The image couldn't load</span></div>`;
+}, true);
+// The phone's More sheet: the pages that don't fit the bottom bar, the system status, theme and shortcuts.
+function showMore() {
+  let dlg = $('#more-sheet');
+  if (!dlg) {
+    dlg = Object.assign(document.createElement('dialog'), { id: 'more-sheet', className: 'sheet' });
+    dlg.setAttribute('aria-labelledby', 'more-title');
+    dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close-more]')) dlg.close(); });
+    document.body.append(dlg);
+  }
+  const cur = route().page, s = ui.state, rows = s ? statusRows(s) : [];
+  dlg.innerHTML = `<div class="card-head"><h2 id="more-title">More</h2><button type="button" class="btn ghost icon-only" aria-label="Close" data-close-more>${icon('x')}</button></div>
+    <div class="sheet-body"><nav class="sheet-links" aria-label="More pages">${NAV.flatMap(([, items]) => items).filter(([id]) => !PRIMARY.includes(id)).map(([id, l, ic]) => `<a class="nav-item" href="#/${id}" data-more-link${cur === id ? ' aria-current="page"' : ''}>${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
+    ${rows.length ? `<div class="status-card" aria-label="System status">${rows.map(([c, t, w]) => `<div class="status-row"><span class="dot ${c}" aria-hidden="true"></span><span>${esc(t)}</span>${w ? `<span class="when">${esc(w)}</span>` : ''}</div>`).join('')}</div>` : ''}
+    <div class="btn-row"><button type="button" class="btn" id="theme" data-close-more>${icon(isDark() ? 'sun' : 'moon')}${isDark() ? 'Light theme' : 'Dark theme'}</button><button type="button" class="btn" id="show-keys" data-close-more>${icon('keyboard')}Shortcuts</button></div></div>`;
+  dlg.showModal();
+}
 document.addEventListener('submit', async e => {
   if (e.target.id !== 'settings') return;
   e.preventDefault();
   const form = e.target, out = { ...draft.switches };
-  form.querySelectorAll('[data-k]').forEach(i => { if (i.type === 'password' && !i.value) return; out[i.dataset.k] = 'num' in i.dataset ? Number(i.value) : i.value; });
+  form.querySelectorAll('[data-k]').forEach(i => { if (i.type === 'password' && !i.value) return; out[i.dataset.k] = 'num' in i.dataset ? Number(i.value) : 'list' in i.dataset ? i.value.split(',').map(x => x.trim()).filter(Boolean) : i.value; });
   const btn0 = $('#save-status');
   try {
     for (const k of KEY_LISTS) {
@@ -682,8 +959,8 @@ document.addEventListener('keydown', e => {
 new MutationObserver(() => rove()).observe(document.body, { childList: true, subtree: true });
 
 // Keyboard shortcuts. j/k move through the list (or to the next check when the drawer is open).
-const KEYS = [['j / k', 'Next / previous row, or next / previous check in the drawer'], ['Enter', 'Open the selected row'], ['f', 'Mark as fine'], ['u', 'Back to Needs you'],
-  ['r', 'Recheck'], ['c', 'Copy issues'], ['a', 'Open the article'], ['/', 'Search (All checks)'], ['g then d / a / w / s', 'Go to Desk, All checks, Writers, Settings'], ['Esc', 'Close the drawer'], ['?', 'This list']];
+const KEYS = [['j / k', 'Next / previous row, or next / previous story in the drawer'], ['Enter', 'Open the selected row'], ['f', 'Done, and open the next story'], ['u', 'Back to Needs you'],
+  ['r', 'Recheck'], ['c', 'Copy issues'], ['a', 'Open the article'], ['/', 'Search'], ['g then d / a / w / s', 'Go to Desk, All checks, Writers, Settings'], ['Esc', 'Close the drawer'], ['?', 'This list']];
 function showKeys() {
   let dlg = $('#keys');
   if (!dlg) {
@@ -699,9 +976,9 @@ function showKeys() {
 function stepRow(dir) {
   const rows = [...$('#main').querySelectorAll('[data-open]')];
   const ids = [...new Set(rows.map(r => Number(r.dataset.open)))];
-  if (!ids.length) return;
+  if (!ids.length && $('#panel').hidden) return;
   if (!$('#panel').hidden && ui.detail) {
-    const next = ids[ids.indexOf(ui.detail.id) + dir];
+    const order = ui.order?.length ? ui.order : ids, next = order[order.indexOf(ui.detail.id) + dir];
     if (next) location.hash = `#/check/${next}`; else say(dir > 0 ? 'Last one in the list' : 'First one in the list');
     return;
   }
@@ -710,13 +987,13 @@ function stepRow(dir) {
 }
 let gPending = 0;
 document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable], dialog[open]')) return;
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable], dialog[open], [role="listbox"]')) return;
   const k = e.key, panel = $('#panel'), open = !panel.hidden;
   if (Date.now() - gPending < 1200 && 'daws'.includes(k)) { gPending = 0; location.hash = `#/${{ d: 'desk', a: 'checks', w: 'writers', s: 'settings' }[k]}`; return; }
   if (k === 'g') { gPending = Date.now(); return; }
   if (k === '?' || (k === '/' && e.shiftKey)) { e.preventDefault(); showKeys(); return; }
   if (k === 'j' || k === 'k') { e.preventDefault(); stepRow(k === 'j' ? 1 : -1); return; }
-  if (k === '/' && $('#q')) { e.preventDefault(); $('#q').focus(); return; }
+  if (k === '/' && ($('#q') || $('#dq'))) { e.preventDefault(); ($('#q') || $('#dq')).focus(); return; }
   if (!open) return;
   const click = sel => { const b = $(sel, panel); if (b) { e.preventDefault(); b.click(); } };
   if (k === 'f') click('[data-dismiss]');
@@ -728,7 +1005,7 @@ document.addEventListener('keydown', e => {
 
 const PAGE_RENDER = { desk: pageDesk, checks: pageChecks, writers: pageWriters, rules: pageRules, messages: pageMessages, activity: pageActivity, settings: pageSettings };
 // Live: the desk refreshes every 10 s, the countdown rings every second.
-setInterval(() => { if (route().page === 'desk' && !document.hidden) render(); }, 10000);
+setInterval(() => { if (route().page === 'desk' && !document.hidden && !ui.lbOpen && document.activeElement?.id !== 'dq') render(); }, 10000);
 setInterval(() => {
   document.querySelectorAll('.countdown[data-deadline]').forEach(el => {
     const left = Number(el.dataset.deadline) - Date.now(), total = Number(el.dataset.total);

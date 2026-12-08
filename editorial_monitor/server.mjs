@@ -5,7 +5,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, logEvent, createSettings, validateSettings, SECRET } from './src/store.mjs';
+import { openDb, logEvent, createSettings, validateSettings, SECRET, isMine } from './src/store.mjs';
 import { createRules, GUIDES, docUrl } from './src/rules.mjs';
 import { createMonitor } from './src/monitor.mjs';
 import { createBridge } from './src/alerts.mjs';
@@ -42,7 +42,8 @@ const q = (sql, ...a) => db.prepare(sql).all(...a);
 const one = (sql, ...a) => db.prepare(sql).get(...a);
 
 const checkRow = r => r && ({
-  id: r.id, kind: r.kind, status: r.status, verdict: r.verdict, dismissed: Boolean(r.dismissed), error: r.error,
+  id: r.id, kind: r.kind, status: r.status, verdict: r.verdict, dismissed: Boolean(r.dismissed), doneAt: r.done_at || null, seen: Boolean(r.seen),
+  mine: isMine(r.writer, settings.get().myWriters), error: r.error,
   created: r.created, finishedAt: r.finished_at, nextTry: r.next_try, sourcesAlerted: r.sources_alerted,
   findings: parse(r.findings, []), info: parse(r.info, {}), diff: diffOf(parse(r.prev_findings, null), parse(r.findings, [])),
   card: { key: r.card_key, site: r.site, title: r.title, writer: r.writer, list: r.col_label, url: r.url, created: r.c_created, editUrl: r.edit_url, publishUrl: r.publish_url,
@@ -56,21 +57,47 @@ function diffOf(prev, now) {
   return { fixed: visible(prev).filter(f => !after.has(findingKey(f))).map(f => ({ rule: f.rule, evidence: f.evidence })), added: visible(now).map(findingKey).filter(k => !before.has(k)) };
 }
 const JOIN = `SELECT k.*, c.site, c.title, c.writer, c.col_label, c.url, c.created AS c_created, c.edit_url, c.publish_url, c.description, c.sources FROM checks k JOIN cards c ON c.key = k.card_key`;
+const COUNT = 'SELECT COUNT(*) AS n FROM checks k JOIN cards c ON c.key = k.card_key';
+// Lists don't need the article text: only what a row shows.
+const listRow = r => { const c = checkRow(r); c.info = { image: c.info.image, title: c.info.title, link: c.info.link }; return c; };
+// SQL for "the writer is one of mine", with its arguments.
+function mineSql() {
+  const n = settings.get().myWriters;
+  return n.length ? { sql: `(${n.map(() => 'lower(COALESCE(c.writer, \'\')) LIKE ?').join(' OR ')})`, args: n.map(x => `%${x.toLowerCase()}%`) } : { sql: '0', args: [] };
+}
+// The Desk: open stories stay until they're marked Done (no age limit), or the Done tab.
+function deskWhere(p, tab) {
+  const where = [tab === 'done' ? `k.status = 'done' AND k.dismissed = 1` : `k.status = 'done' AND k.verdict IN ('problem', 'check') AND k.dismissed = 0`], args = [];
+  if (p.kind) { where.push('k.kind = ?'); args.push(p.kind); }
+  if (p.site) { where.push('c.site = ?'); args.push(p.site); }
+  if (p.q) { where.push('(c.title LIKE ? OR c.writer LIKE ?)'); args.push(`%${p.q}%`, `%${p.q}%`); }
+  if (p.mine === '1' || p.mine === true) { const m = mineSql(); where.push(m.sql); args.push(...m.args); }
+  return { sql: where.join(' AND '), args };
+}
 
-function state() {
-  const now = Date.now(), dayAgo = now - 86400000;
-  const needs = q(`${JOIN} WHERE k.status = 'done' AND k.verdict IN ('problem', 'check') AND k.dismissed = 0 AND k.finished_at > ? ORDER BY k.verdict = 'problem' DESC, k.finished_at DESC LIMIT 60`, now - 3 * 86400000).map(checkRow);
-  const waitingSources = q(`${JOIN} WHERE k.status = 'waiting_sources' ORDER BY c.created`).map(checkRow);
-  const waitingPublish = q(`${JOIN} WHERE k.status = 'waiting_publish' ORDER BY k.next_try LIMIT 40`).map(checkRow);
-  const running = q(`${JOIN} WHERE k.status IN ('running', 'queued') ORDER BY k.created`).map(checkRow);
+function state(url) {
+  const now = Date.now(), dayAgo = now - 86400000, sp = url.searchParams;
+  const p = Object.fromEntries(['kind', 'site', 'q', 'mine'].map(k => [k, sp.get(k) || '']));
+  const tab = sp.get('tab') === 'done' ? 'done' : 'needs';
+  const limit = Math.min(2000, Math.max(1, Number(sp.get('limit')) || 100));
+  const w = deskWhere(p, tab), m = mineSql();
+  const order = tab === 'done' ? 'COALESCE(k.done_at, k.finished_at) DESC' : `k.verdict = 'problem' DESC, ${m.sql} DESC, k.finished_at DESC`;
+  const needs = q(`${JOIN} WHERE ${w.sql} ORDER BY ${order} LIMIT ${limit}`, ...w.args, ...(tab === 'done' ? [] : m.args)).map(listRow);
+  const shown = one(`${COUNT} WHERE ${w.sql}`, ...w.args).n;
+  // Unfiltered numbers for the summary, the filters and the menu badge.
+  const open = q(`SELECT c.site, k.kind, k.verdict, ${m.sql} AS mine, k.seen, COUNT(*) AS n FROM checks k JOIN cards c ON c.key = k.card_key
+    WHERE k.status = 'done' AND k.verdict IN ('problem', 'check') AND k.dismissed = 0 GROUP BY 1, 2, 3, 4, 5`, ...m.args);
+  const doneToday = one(`${COUNT} WHERE k.dismissed = 1 AND k.done_at > ?`, dayAgo).n;
+  const waitingSources = q(`${JOIN} WHERE k.status = 'waiting_sources' ORDER BY c.created`).map(listRow);
+  const waitingPublish = q(`${JOIN} WHERE k.status = 'waiting_publish' ORDER BY k.next_try LIMIT 40`).map(listRow);
+  const running = q(`${JOIN} WHERE k.status IN ('running', 'queued') ORDER BY k.created`).map(listRow);
   const today = q(`SELECT c.site, k.kind, k.verdict, COUNT(*) AS n FROM checks k JOIN cards c ON c.key = k.card_key WHERE k.status = 'done' AND k.finished_at > ? GROUP BY 1, 2, 3`, dayAgo);
-  const recentClear = q(`${JOIN} WHERE k.status = 'done' AND (k.verdict = 'clear' OR k.dismissed = 1) ORDER BY k.finished_at DESC LIMIT 8`).map(checkRow);
   const s = settings.get();
   return {
     version: VERSION, now, startedAt: monitor.startedAt, health: monitor.health, sourcesMinutes: s.sourcesMinutes,
     setup: { board: Boolean(s.boardUrl && s.boardToken), ai: hasAI(s), whatsapp: Boolean(s.bridgeToken && s.whatsappTo), sendWhatsApp: s.sendWhatsApp },
     sites: SITES.map(x => ({ id: x.id, label: x.label, name: x.name, enabled: s.sites[x.id]?.enabled !== false })),
-    needs, waitingSources, waitingPublish, running, today, recentClear,
+    myWriters: s.myWriters, tab, needs, shown, limit, open, doneToday, waitingSources, waitingPublish, running, today,
   };
 }
 
@@ -83,12 +110,18 @@ function list(url) {
   if (p.get('writer')) { where.push('c.writer = ?'); args.push(p.get('writer')); }
   if (p.get('rule')) { where.push(`k.findings LIKE ?`); args.push(`%"rule":"${p.get('rule').replace(/[%_"]/g, '')}"%`); }
   if (p.get('q')) { where.push('(c.title LIKE ? OR c.writer LIKE ?)'); args.push(`%${p.get('q')}%`, `%${p.get('q')}%`); }
-  const limit = Math.min(500, Number(p.get('limit')) || 200);
-  return q(`${JOIN} WHERE ${where.join(' AND ')} ORDER BY COALESCE(k.finished_at, k.created) DESC LIMIT ${limit}`, ...args).map(checkRow);
+  if (p.get('mine') === '1') { const m = mineSql(); where.push(m.sql); args.push(...m.args); }
+  if (Number(p.get('from'))) { where.push('COALESCE(k.finished_at, k.created) >= ?'); args.push(Number(p.get('from'))); }
+  if (Number(p.get('to'))) { where.push('COALESCE(k.finished_at, k.created) < ?'); args.push(Number(p.get('to'))); }
+  const limit = Math.min(2000, Number(p.get('limit')) || 100);
+  const total = one(`${COUNT} WHERE ${where.join(' AND ')}`, ...args).n;
+  return { total, checks: q(`${JOIN} WHERE ${where.join(' AND ')} ORDER BY COALESCE(k.finished_at, k.created) DESC LIMIT ${limit}`, ...args).map(listRow) };
 }
+// Every writer with a check, for the writer filter on All checks.
+const writerNames = () => q(`SELECT DISTINCT c.writer FROM checks k JOIN cards c ON c.key = k.card_key WHERE c.writer IS NOT NULL AND c.writer != '' ORDER BY c.writer COLLATE NOCASE`).map(r => r.writer);
 
-function writers() {
-  const rows = q(`${JOIN} WHERE k.status = 'done' AND k.finished_at > ? ORDER BY k.finished_at DESC`, Date.now() - 30 * 86400000);
+function writers(days) {
+  const rows = q(`${JOIN} WHERE k.status = 'done' AND k.finished_at > ? ORDER BY k.finished_at DESC`, Date.now() - days * 86400000);
   const by = {};
   for (const r of rows) {
     const w = by[r.writer || 'Unknown'] ||= { writer: r.writer || 'Unknown', checks: 0, problems: 0, clear: 0, rules: {}, examples: {}, sites: new Set() };
@@ -101,7 +134,9 @@ function writers() {
       if (!w.examples[f.rule] || (!w.examples[f.rule].fix && f.fix)) w.examples[f.rule] = { evidence: f.evidence, fix: f.fix || '' };
     }
   }
-  return Object.values(by).map(w => ({ ...w, sites: [...w.sites], top: Object.entries(w.rules).sort((a, b) => b[1] - a[1]).slice(0, 5) })).sort((a, b) => b.problems - a.problems || b.checks - a.checks);
+  const mine = settings.get().myWriters;
+  return Object.values(by).map(w => ({ ...w, mine: isMine(w.writer, mine), sites: [...w.sites], top: Object.entries(w.rules).sort((a, b) => b[1] - a[1]).slice(0, 5) }))
+    .sort((a, b) => b.mine - a.mine || b.problems - a.problems || b.checks - a.checks);
 }
 
 // Cloudflare's text models for the picker, read with the first Cloudflare key and kept for 6 hours.
@@ -155,16 +190,29 @@ async function api(req, url) {
     return { ok: true };
   }
   const m = url.pathname.match(/^\/api\/check\/(\d+)(?:\/(\w+))?$/);
-  if (req.method === 'GET' && url.pathname === '/api/state') return state();
-  if (req.method === 'GET' && url.pathname === '/api/checks') return { checks: list(url) };
-  if (req.method === 'GET' && url.pathname === '/api/writers') return { writers: writers() };
+  if (req.method === 'GET' && url.pathname === '/api/state') return state(url);
+  if (req.method === 'GET' && url.pathname === '/api/checks') return { ...list(url), writers: writerNames() };
+  if (req.method === 'GET' && url.pathname === '/api/writers') return { writers: writers([7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30) };
+  // Done (off the Desk) or back, for a list of checks or for everything the Desk filter shows.
+  // Answers with the ids it changed, so the dashboard can undo it.
+  if (req.method === 'POST' && (url.pathname === '/api/checks/done' || url.pathname === '/api/checks/undone')) {
+    const b = await body(req), done = url.pathname.endsWith('/done');
+    let ids = Array.isArray(b.ids) ? b.ids.map(Number).filter(Number.isInteger) : [];
+    if (b.all && typeof b.all === 'object') { const w = deskWhere(b.all, 'needs'); ids = q(`SELECT k.id FROM checks k JOIN cards c ON c.key = k.card_key WHERE ${w.sql}`, ...w.args).map(r => r.id); }
+    ids = ids.slice(0, 5000);
+    const st = db.prepare('UPDATE checks SET dismissed = ?, done_at = ? WHERE id = ?'), at = Date.now();
+    for (const id of ids) st.run(done ? 1 : 0, done ? at : null, id);
+    return { ok: true, ids };
+  }
   if (m && req.method === 'GET' && !m[2]) { const r = checkRow(one(`${JOIN} WHERE k.id = ?`, Number(m[1]))); if (!r) throw Object.assign(new Error('Not found'), { status: 404 }); r.messages = q('SELECT id, at, kind, text, status, error FROM messages WHERE card_key = ? ORDER BY at DESC', r.card.key); return r; }
   if (m && req.method === 'POST') {
     const id = Number(m[1]);
     if (m[2] === 'recheck') return { ok: monitor.recheck(id) };
-    if (m[2] === 'dismiss' || m[2] === 'undismiss') { db.prepare('UPDATE checks SET dismissed = ? WHERE id = ?').run(m[2] === 'dismiss' ? 1 : 0, id); return { ok: true }; }
+    if (m[2] === 'dismiss' || m[2] === 'undismiss') { db.prepare('UPDATE checks SET dismissed = ?, done_at = ? WHERE id = ?').run(m[2] === 'dismiss' ? 1 : 0, m[2] === 'dismiss' ? Date.now() : null, id); return { ok: true }; }
+    if (m[2] === 'seen') { db.prepare('UPDATE checks SET seen = 1 WHERE id = ?').run(id); return { ok: true }; }
   }
-  if (req.method === 'GET' && url.pathname === '/api/messages') return { messages: q('SELECT m.*, c.title, c.site FROM messages m LEFT JOIN cards c ON c.key = m.card_key ORDER BY m.at DESC LIMIT 200') };
+  if (req.method === 'GET' && url.pathname === '/api/messages') return { messages: q(`SELECT m.*, c.title, c.site, (SELECT k.id FROM checks k WHERE k.card_key = m.card_key ORDER BY k.kind = m.kind DESC LIMIT 1) AS check_id
+    FROM messages m LEFT JOIN cards c ON c.key = m.card_key ORDER BY m.at DESC LIMIT 300`) };
   if (req.method === 'POST' && url.pathname.startsWith('/api/messages/') && url.pathname.endsWith('/resend')) {
     const msg = one('SELECT * FROM messages WHERE id = ?', Number(url.pathname.split('/')[3]));
     if (!msg) throw Object.assign(new Error('Not found'), { status: 404 });

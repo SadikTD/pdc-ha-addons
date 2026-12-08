@@ -14,7 +14,7 @@ import { fetchPost, linkTargets } from './wp.mjs';
 import { readSource, readEmbeds } from './sources.mjs';
 import { callModel, pitchPrompt, articlePrompt, vetFindings, verifyPrompt, applyVerdicts, hasAI, factCheck, fixPrompt, applyFixes, needsFix, keysOf, usageOf, FREE_NEURONS } from './ai.mjs';
 import { checkMessage, noSourcesMessage, digestMessage } from './alerts.mjs';
-import { logEvent } from './store.mjs';
+import { logEvent, isMine } from './store.mjs';
 import { articleBlocks, decode, clip, stripTags, links, hostOf } from './text.mjs';
 import { UA } from './wp.mjs';
 import { webFetch } from './web.mjs';
@@ -125,7 +125,7 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     const key = `${check.kind}:${card.key}:${hash(wanted.map(f => [f.rule, f.severity, f.evidence]).sort())}`;
     if (check.alerted_key === key) return;
     run('UPDATE checks SET alerted_key = ? WHERE id = ?', key, check.id);
-    return notify(check.kind, card.key, checkMessage(card, check, wanted, extra), key);
+    return notify(check.kind, card.key, checkMessage(card, check, wanted, { ...extra, mine: isMine(card.writer, s.myWriters) }), key);
   }
 
   const cardOf = key => { const c = one('SELECT * FROM cards WHERE key = ?', key); return c && { ...c, sources: parse(c.sources, []) }; };
@@ -243,7 +243,7 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     const fc = await fact(post.title, [...embedTexts, ...sourceTexts]);
     const findings = await polish([...code, ...a.findings, ...fc.findings], { site: site.name, title: post.title, targets });
     const info = {
-      engine: a.engine, factEngine: fc.engine || null,
+      engine: a.engine, factEngine: fc.engine || null, sawImage: Boolean(image && a.sawImage),
       aiNote: [a.note || (image && !a.sawImage ? 'The fallback model can\'t see images, so the image wasn\'t looked at' : null), fc.note].filter(Boolean).join('. ') || null,
       link: post.link, title: post.title, seoTitle: post.seoTitle, published: post.date, image: post.image, tags: post.tags, categories: post.categories, stats, embeds: embedTexts,
       body: blocks.map(b => (b.type === 'embed' || b.type === 'bare-link' ? { type: 'embed', url: b.url, provider: b.provider } : { type: b.type, text: clip(b.text, 4000) })).slice(0, 80),
@@ -353,7 +353,7 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
   function recheck(id) {
     const c = one('SELECT * FROM checks WHERE id = ?', id);
     if (!c) return false;
-    run(`UPDATE checks SET status = ?, next_try = 0, attempts = 0, dismissed = 0, alerted_key = NULL, rechecks = rechecks + 1 WHERE id = ?`, c.kind === 'article' ? 'waiting_publish' : 'queued', id);
+    run(`UPDATE checks SET status = ?, next_try = 0, attempts = 0, dismissed = 0, done_at = NULL, alerted_key = NULL, rechecks = rechecks + 1 WHERE id = ?`, c.kind === 'article' ? 'waiting_publish' : 'queued', id);
     setTimeout(tick, 50);
     return true;
   }
