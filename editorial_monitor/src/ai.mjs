@@ -1,6 +1,6 @@
-// The AI reviewer. Providers are tried in order: Cloudflare Workers AI (free, 10,000 neurons a
-// day per account), then Gemini, then MiMo. Each provider can have several keys, so when one
-// account's daily allowance runs out the next takes over. The model gets the guides word for
+// The AI reviewer. Providers are tried in the order set in Settings (default: MiMo, then Gemini,
+// then Cloudflare Workers AI). Each provider can have several keys, so when one account's daily
+// allowance runs out the next takes over. The model gets the guides word for
 // word and may only report rules from the catalog, each with evidence quoted from the
 // material. A finding whose evidence isn't in the material is dropped, so the model can't
 // invent problems.
@@ -14,6 +14,10 @@ export const DEFAULT_MODELS = {
 };
 export const PROVIDERS = ['cloudflare', 'gemini', 'mimo'];
 export const PROVIDER_NAME = { cloudflare: 'Cloudflare', gemini: 'Gemini', mimo: 'MiMo' };
+// Which provider goes first: MiMo V2.6 Flash is the strongest of the three for about $20-40 a
+// month at 150 articles a day; Gemini's free tier and Cloudflare's free neurons catch the rest.
+export const DEFAULT_ORDER = 'mimo,gemini,cloudflare';
+export const orderOf = settings => { const o = String(settings.aiOrder || '').split(','); return o.length === 3 && PROVIDERS.every(p => o.includes(p)) ? o : DEFAULT_ORDER.split(','); };
 
 // All keys of a provider, in order: settings.<provider>Keys (lists) plus the older single
 // geminiKey / mimoKey. A Cloudflare key is "<account id>:<API token>".
@@ -116,8 +120,8 @@ function addUsage(key, n, now) {
 
 function attemptsFor(settings, { prompt, image }) {
   const cfModel = settings.cloudflareModel || DEFAULT_MODELS.cloudflare, gModel = settings.geminiModel || DEFAULT_MODELS.gemini, mModel = settings.mimoModel || DEFAULT_MODELS.mimo;
-  return [
-    ...keysOf(settings, 'cloudflare').map((key, i) => {
+  const by = {
+    cloudflare: keysOf(settings, 'cloudflare').map((key, i) => {
       const [account, token] = key.split(':');
       return {
         provider: 'cloudflare', name: 'Cloudflare', label: `Cloudflare key ${i + 1}`, key, model: cfModel, timeout: 120000,
@@ -131,21 +135,23 @@ function attemptsFor(settings, { prompt, image }) {
         extract: j => j.choices?.[0]?.message?.content, sawImage: Boolean(image),
       };
     }),
-    ...keysOf(settings, 'gemini').map((key, i) => ({
+    gemini: keysOf(settings, 'gemini').map((key, i) => ({
       provider: 'gemini', name: 'Gemini', label: `Gemini key ${i + 1}`, key, model: gModel, timeout: 60000,
       url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gModel)}:generateContent`, headers: { 'x-goog-api-key': key },
       body: { contents: [{ parts: [{ text: prompt }, ...(image ? [{ inline_data: { mime_type: image.mime, data: image.base64 } }] : [])] }],
         generationConfig: { temperature: 0.1, maxOutputTokens: 6000, responseMimeType: 'application/json' } },
       extract: j => j.candidates?.[0]?.content?.parts?.map(p => p.text || '').join(''), sawImage: Boolean(image),
     })),
-    ...keysOf(settings, 'mimo').map((key, i) => ({
-      provider: 'mimo', name: 'MiMo', label: `MiMo key ${i + 1}`, key, model: mModel, timeout: 90000,
+    // Thinking off (MiMo's default is on): cheaper, faster, and V2.6 Flash still reads images.
+    mimo: keysOf(settings, 'mimo').map((key, i) => ({
+      provider: 'mimo', name: 'MiMo', label: `MiMo key ${i + 1}`, key, model: mModel, timeout: 150000,
       url: 'https://api.xiaomimimo.com/v1/chat/completions', headers: { 'api-key': key },
-      body: { model: mModel, messages: [{ role: 'user', content: prompt }], temperature: 0.1,
-        max_completion_tokens: 6000, response_format: { type: 'json_object' }, thinking: { type: 'disabled' } },
-      extract: j => j.choices?.[0]?.message?.content, sawImage: false,
+      body: { model: mModel, messages: [{ role: 'user', content: image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } }] : prompt }],
+        temperature: 0.1, max_completion_tokens: 6000, response_format: { type: 'json_object' }, thinking: { type: 'disabled' } },
+      extract: j => j.choices?.[0]?.message?.content, sawImage: Boolean(image),
     })),
-  ];
+  };
+  return orderOf(settings).flatMap(p => by[p]);
 }
 
 // Cloudflare's own error code from the body: 3036 = the free daily allowance is used up,
@@ -260,7 +266,9 @@ Evidence must be copied exactly from the material (the pitch, the article, the s
 The fix is the corrected text itself, not an instruction: never "Rewrite this to..." or "Consider...". Keep the facts of the original and add none.`;
 
 export function pitchPrompt(rules, p) {
-  return `You are a senior editor checking a writer's pitch for a syndicated news site (${p.site}). Judge it ONLY against the guides below. Do not apply any rule that isn't in them, and do not report duplicates (another tool does that).
+  // The fixed part (instructions, guides, rule list) comes first and the site and pitch after, so
+  // providers can bill the repeated start as cached input (1/50th of the price on MiMo).
+  return `You are a senior editor checking a writer's pitch for a syndicated news site. Judge it ONLY against the guides below. Do not apply any rule that isn't in them, and do not report duplicates (another tool does that).
 
 ${guideBlock(rules, ['quickref', 'stories', 'headlines', 'value'])}
 
@@ -270,6 +278,7 @@ ${ruleList('pitch')}
 Already checked elsewhere, don't repeat: sentence case, length, dashes, quote marks, colons, bad words, missing sources, missing description, post date, freshness, and whether each headline claim is in the source (a separate fact check does that).
 
 === The pitch ===
+Site: ${p.site}
 Headline: ${p.title}
 Description: ${p.description || '(none)'}
 Sources:
@@ -281,7 +290,7 @@ ${SHAPE}`;
 
 export function articlePrompt(rules, a) {
   const body = a.blocks.map((b, i) => `[${i + 1} ${b.type}${b.provider ? ` ${b.provider}` : ''}] ${b.type === 'embed' ? b.url || '' : b.htmlish}`).join('\n');
-  return `You are a senior editor checking a published article on a syndicated news site (${a.site}). Judge it ONLY against the guides below. Do not apply any rule that isn't in them.
+  return `You are a senior editor checking a published article on a syndicated news site. Judge it ONLY against the guides below. Do not apply any rule that isn't in them.
 
 ${guideBlock(rules, GUIDES.map(g => g.key))}
 
@@ -291,6 +300,7 @@ ${ruleList('article')}
 Already checked by code, don't repeat: article shape, word count, sentence counts, paragraph length, And/But/However openers, H2 case and period, dates, units, digits, @handles, curse words, interlink count and anchor length, repeated links, embed presence, image size, credit format, SEO title format, tags present, categories.
 
 === The article ===
+Site: ${a.site}
 Headline: ${a.title}
 SEO title: ${a.seoTitle || '(empty)'}
 Featured image title: ${a.image?.title || '(none)'}
@@ -337,7 +347,7 @@ Quoted from the article: "${f.evidence}"
 The editor said: ${f.note}`).join('\n\n')}
 
 === The article and sources, for context ===
-${clip(material, 24000)}
+${clip(material, 16000)}
 
 Answer with JSON only: {"notes":[{"i":<note number>,"keep":true|false,"severity":"problem"|"check","why":"<one short sentence>"}]}
 "problem" only when the guide line is broken beyond doubt; otherwise "check".`;

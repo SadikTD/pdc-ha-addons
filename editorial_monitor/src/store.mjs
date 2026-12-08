@@ -3,7 +3,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_MODELS, usageOf, FREE_NEURONS } from './ai.mjs';
+import { DEFAULT_MODELS, DEFAULT_ORDER, orderOf, usageOf, FREE_NEURONS } from './ai.mjs';
 import { RULES } from './catalog.mjs';
 import { SITES } from './sites.mjs';
 
@@ -36,6 +36,7 @@ export function logEvent(db, level, text) {
 
 export const DEFAULT_SETTINGS = {
   boardUrl: '', boardToken: '',
+  aiOrder: DEFAULT_ORDER,
   cloudflareKeys: [], cloudflareModel: DEFAULT_MODELS.cloudflare, cloudflareFactModel: DEFAULT_MODELS.cloudflareFact,
   geminiKeys: [], geminiModel: DEFAULT_MODELS.gemini, factModel: 'gemini-3.6-flash', mimoKeys: [], mimoModel: DEFAULT_MODELS.mimo,
   bridgeUrl: '', bridgeToken: '', whatsappTo: '',
@@ -86,6 +87,7 @@ const VALID = {
   whatsappTo: v => v === '' || /^\+[1-9]\d{7,14}$/.test(v), geminiModel: v => /^[\w.-]{3,60}$/.test(v), mimoModel: v => /^[\w.-]{3,60}$/.test(v), factModel: v => /^[\w.-]{3,60}$/.test(v),
   cloudflareModel: v => /^@(cf|hf)\/[\w.\/-]{3,100}$/.test(v), cloudflareFactModel: v => /^@(cf|hf)\/[\w.\/-]{3,100}$/.test(v),
   digestHour: v => Number.isInteger(v) && v >= 0 && v <= 23,
+  aiOrder: v => orderOf({ aiOrder: v }).join(',') === v,
   sourcesMinutes: v => Number.isInteger(v) && v >= 1 && v <= 120, charsPerLine: v => Number.isInteger(v) && v >= 40 && v <= 200,
   backfillMinutes: v => Number.isInteger(v) && v >= 0 && v <= 1440,
 };

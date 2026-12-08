@@ -114,7 +114,7 @@ test('AI keys: a rate-limited key rests and the next one answers', async () => {
     const text = JSON.stringify({ findings: [] });
     return new Response(JSON.stringify(key.startsWith('g') ? { candidates: [{ content: { parts: [{ text }] } }] } : { choices: [{ message: { content: text } }] }), { status: 200 });
   };
-  const s = { geminiKeys: ['g1', 'g2'], mimoKeys: ['m1'] };
+  const s = { aiOrder: 'gemini,mimo,cloudflare', geminiKeys: ['g1', 'g2'], mimoKeys: ['m1'] };
   const r = await callModel(s, { prompt: 'x' }, fetcher, () => 1000);
   assert.equal(r.key, 'Gemini key 2');
   assert.deepEqual(seen, ['g1', 'g2']);

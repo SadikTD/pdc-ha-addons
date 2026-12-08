@@ -231,7 +231,9 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
     const { findings: code, stats } = articleChecks(post, { site, cardSources: card.sources, embedTexts, charsPerLine: s.charsPerLine });
     const image = s.checkImage && post.image ? await loadImage(post.image.preview || post.image.url) : null;
     const material = [post.title, post.seoTitle, post.image?.title, stripTags(post.image?.caption), post.tags.map(t => t.name).join(', '), post.categories.join(', '),
-      ...blocks.map(b => htmlish(b.html)), ...blocks.map(b => b.text), ...embedTexts.map(e => e.text), ...sourceTexts.map(x => x.text), ...targets.map(t => `Interlink ${t.url} goes to: ${t.title}. ${t.summary}`)].join('\n');
+      ...blocks.map(b => htmlish(b.html)), ...embedTexts.map(e => e.text), ...sourceTexts.map(x => x.text), ...targets.map(t => `Interlink ${t.url} goes to: ${t.title}. ${t.summary}`),
+      // The plain text repeats the body without links: last, so the double check's context cut drops it first.
+      ...blocks.map(b => b.text)].join('\n');
     const a = await ai('article', articlePrompt(rules, {
       site: site.name, title: post.title, seoTitle: post.seoTitle, image: post.image && { title: post.image.title, caption: stripTags(post.image.caption) }, imageAttached: Boolean(image),
       tags: post.tags.map(t => t.name), categories: post.categories, cardSources: card.sources,

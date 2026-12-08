@@ -36,7 +36,7 @@ test('Cloudflare first; an account out of free neurons rests until 00:00 UTC and
     assert.equal(init.headers.Authorization, `Bearer ${TOKEN}`);
     return ok('Here you go: {"findings":[]}');
   };
-  const s = { cloudflareKeys: [`${'b'.repeat(32)}:${TOKEN}`, `${ACCT}:${TOKEN}`], geminiKeys: ['gem-x'] };
+  const s = { aiOrder: 'cloudflare,gemini,mimo', cloudflareKeys: [`${'b'.repeat(32)}:${TOKEN}`, `${ACCT}:${TOKEN}`], geminiKeys: ['gem-x'] };
   const r = await callModel(s, { prompt: 'x' }, fetcher, () => now);
   assert.equal(r.key, 'Cloudflare key 2');
   assert.deepEqual(r.result, { findings: [] }, 'a reasoning preamble is cut away');
@@ -52,7 +52,7 @@ test('Cloudflare first; an account out of free neurons rests until 00:00 UTC and
 test('when every Cloudflare key fails, Gemini answers', async () => {
   const fetcher = async url => (String(url).includes('cloudflare') ? new Response('{"errors":[{"code":5035}]}', { status: 403 })
     : new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"findings":[]}' }] } }] }), { status: 200 }));
-  const r = await callModel({ cloudflareKeys: [`${'c'.repeat(32)}:${TOKEN}`], geminiKeys: ['gem-y'] }, { prompt: 'x' }, fetcher, () => 1);
+  const r = await callModel({ aiOrder: 'cloudflare,gemini,mimo', cloudflareKeys: [`${'c'.repeat(32)}:${TOKEN}`], geminiKeys: ['gem-y'] }, { prompt: 'x' }, fetcher, () => 1);
   assert.equal(r.provider, 'gemini');
   assert.match(r.failures[0], /paid plan/);
 });
@@ -122,4 +122,34 @@ test('Cloudflare model list: prices become neurons a check, and pros and cons fo
   const list = await listCloudflareModels(`${'a'.repeat(32)}:${'t'.repeat(40)}`, fetcher);
   assert.deepEqual(list.map(m => m.id), ['@cf/x/a'], 'only text models');
   assert.match(pages[0], /task=Text%20Generation/);
+});
+
+test('1.2.0: MiMo goes first by default, with thinking off and the featured image; the order is a setting', async () => {
+  const seen = [];
+  const fetcher = async (url, init) => {
+    seen.push(String(url).includes('xiaomimimo') ? 'mimo' : String(url).includes('googleapis') ? 'gemini' : 'cloudflare');
+    const body = JSON.parse(init.body);
+    if (seen.at(-1) === 'mimo') {
+      assert.deepEqual(body.thinking, { type: 'disabled' });
+      assert.equal(body.messages[0].content[1].type, 'image_url', 'V2.6 Flash reads the featured image');
+    }
+    return ok('{"findings":[]}');
+  };
+  const keys = { cloudflareKeys: [`${'d'.repeat(32)}:${TOKEN}`], geminiKeys: ['gem-z'], mimoKeys: ['mimo-z'] };
+  const r = await callModel(keys, { prompt: 'x', image: { mime: 'image/jpeg', base64: 'AA==' } }, fetcher, () => 1);
+  assert.equal(r.provider, 'mimo');
+  assert.equal(r.sawImage, true);
+  await callModel({ ...keys, aiOrder: 'gemini,cloudflare,mimo' }, { prompt: 'x' }, async (url, init) => { seen.push(String(url)); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"findings":[]}' }] } }] }), { status: 200 }); }, () => 1);
+  assert.match(seen.at(-1), /googleapis/);
+  assert.ok(validateSettings({ aiOrder: 'mimo,mimo,gemini' }).errors.aiOrder);
+  assert.deepEqual(validateSettings({ aiOrder: 'gemini,mimo,cloudflare' }).errors, {});
+});
+
+test('prompts start with the same fixed text on every site, so it can be billed as cached input', async () => {
+  const { pitchPrompt } = await import('../src/ai.mjs');
+  const rules = { text: Object.fromEntries(['quickref', 'stories', 'headlines', 'value'].map(k => [k, `${k} guide`])) };
+  const p = site => pitchPrompt(rules, { site, title: 'A title', description: 'x', sourceInfo: [], created: 'now' });
+  const a = p('We Got This Covered'), b = p('Operation Sports');
+  assert.ok(a.indexOf('We Got This Covered') > a.indexOf('=== The pitch ==='), 'the site comes after the fixed part');
+  assert.equal(a.slice(0, a.indexOf('=== The pitch ===')), b.slice(0, b.indexOf('=== The pitch ===')));
 });
