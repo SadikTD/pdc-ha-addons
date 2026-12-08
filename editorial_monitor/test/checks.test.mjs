@@ -77,6 +77,12 @@ test('real articles: shape, interlinks, image, SEO', () => {
   assert.ok(!r3.some(f => f.rule === 'links.repeat'), 'empty leftover <a> tags are not links');
   assert.ok(!r3.some(f => f.rule === 'category.primary'), 'OS files under Curveball');
 
+  // "apparently" evidence is the sentence as written: the quote stays, the next paragraph doesn't join it.
+  const quoted = { ...stock, content: `${stock.content}<p>According to her, the manager allegedly revealed that he apparently had the same exact Model Y and it "had been stolen from his charging spot three days ago."</p><p>He reportedly had his phone and key card with him, too. He found it later.</p>` };
+  const ap = articleChecks(quoted, { site: wgtc }).findings.find(f => f.rule === 'value.apparently');
+  assert.equal(ap?.evidence, 'According to her, the manager allegedly revealed that he apparently had the same exact Model Y and it "had been stolen from his charging spot three days ago."');
+  assert.ok(!articleChecks({ ...stock, content: `${stock.content}<p>She said "it was apparently fine." Then she left.</p>` }, { site: wgtc }).findings.some(f => f.rule === 'value.apparently'), 'inside a quote is fine');
+
   const noImage = { ...stock, image: null };
   assert.ok(articleChecks(noImage, { site: wgtc }).findings.some(f => f.rule === 'image.present' && f.severity === 'problem'));
 });

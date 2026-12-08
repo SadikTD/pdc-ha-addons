@@ -97,7 +97,7 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
     const last = i === paras.length - 1;
     if (s.length < 2 && !last) out.push(f('format.two-sentences', 'problem', p.text));
     if (p.text.length > charsPerLine * 5) out.push(f('format.five-lines', 'check', clip(p.text, 220), `${p.text.length} characters, about ${Math.ceil(p.text.length / charsPerLine)} lines.`));
-    const opener = sentences(unquoted(p.text)).find(x => /^(And|But|Moreover)\b/.test(x));
+    const opener = s.find(x => /^(And|But|Moreover)\b/.test(unquoted(x).trim()));
     if (opener) out.push(f('format.openers', 'problem', opener));
     if (/^However\b/.test(p.text)) out.push(f('format.however', 'problem', s[0] || p.text));
   });
@@ -122,8 +122,10 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
   const curses = curseWords(body, { mild: false }), badStars = badCensoring(body);
   if (curses.length) out.push(f('format.curses', 'problem', curses.join(', '), 'Written out in full.'));
   if (badStars.length) out.push(f('format.curses', 'check', badStars.join(', '), 'Use the first letter and stars (f***) or all stars (****).'));
-  const apparently = own.match(/[^.]*\bapparently\b[^.]*\.?/i);
-  if (apparently) out.push(f('value.apparently', 'check', apparently[0].trim()));
+  // Quotes are skipped when looking for the word, but the evidence is the whole sentence as
+  // written, quote included, from its own paragraph.
+  const apparently = paras.flatMap(p => sentences(p.text)).find(x => /\bapparently\b/i.test(unquoted(x)));
+  if (apparently) out.push(f('value.apparently', 'check', apparently));
 
   // Links
   const internal = [], seen = new Map();
