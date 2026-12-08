@@ -127,13 +127,35 @@ const findWords = (text, list) => {
   const t = String(text || '');
   return [...new Set(list.filter(w => new RegExp(`(^|[^A-Za-z*-])${w.replace(/ /g, '\\s+')}(?![A-Za-z*])`, NAMEISH.has(w) ? '' : 'i').test(t)))];
 };
+// Quoted speech blanked out with spaces, same length, so a position in the result is the same
+// position in the text. Use it on one paragraph at a time: a quote that runs on to the next
+// paragraph (no closing mark, as AP style does it) is blanked to the end of the paragraph.
+// A ’ only closes a ‘ quote when no letter follows it (so "It’s" stays inside).
+export function quoteMask(text) {
+  const t = String(text || '');
+  let out = '', close = null;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (!close) {
+      if (c === '“') close = '”';
+      else if (c === '"') close = '"';
+      else if (c === '‘' && !/\w/.test(t[i - 1] || '')) close = '’';
+      out += close ? ' ' : c;
+    } else {
+      if (c === close && (close !== '’' || !/\p{L}/u.test(t[i + 1] || ''))) close = null;
+      out += ' ';
+    }
+  }
+  return out;
+}
 // Text with quoted speech taken out, for style rules that apply to the writer's own words.
-export const unquoted = text => String(text || '').replace(/“[^”]*”|"[^"]*"|‘[^’]{3,}’(?=[\s.,;:!?)]|$)/g, ' ');
+export const unquoted = quoteMask;
 // Curse words that are written out in full. "hell", "ass", "crap", "damn" etc. are words a
 // nine-year-old couldn't say, so they count in headlines, but in body copy only the strong ones do.
 const MILD = new Set(['damn', 'hell', 'crap', 'piss', 'pissed', 'ass']);
 export const curseWords = (text, { mild = true } = {}) => findWords(text, mild ? CURSES : CURSES.filter(w => !MILD.has(w)));
-export const drugWords = text => findWords(text, DRUGS);
+// "crack down", "crack a joke" and "weed out" aren't drugs.
+export const drugWords = text => findWords(String(text || '').replace(/\bcrack(?=\s+(down|open|up|jokes?|a|an|the|on|under|into|through|it|that|this|his|her|their|my|your|our)\b)|\bweed(?=\s+(out|through)\b)/gi, ''), DRUGS);
 export const saWords = text => findWords(text, SA_WORDS);
 // Censoring the guide doesn't allow: "f-word", "fck", "f—", "sh*t" (letters after the stars).
 export function badCensoring(text) {
@@ -151,7 +173,9 @@ export function badCensoring(text) {
 
 const MONTHS = 'January|February|March|April|May|June|July|August|September|October|November|December|Jan\\.?|Feb\\.?|Aug\\.?|Sept?\\.?|Oct\\.?|Nov\\.?|Dec\\.?';
 export const DATE_RE = new RegExp(`\\b(?:(?:${MONTHS})\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+\\d{4})?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTHS})(?:\\s+\\d{4})?|\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?|\\d{4}-\\d{2}-\\d{2})\\b`, 'g');
-export const findDates = text => [...new Set(String(text || '').match(DATE_RE) || [])];
+// A slash pair counts only as a real month/day: "24/7", "50/50" and "9/11" (the event) aren't dates.
+const slashDate = d => { const m = /^(\d{1,2})\/(\d{1,2})(\/\d+)?$/.exec(d); return !m || (Number(m[1]) <= 12 && Number(m[2]) <= 31 && Boolean(m[3] || d !== '9/11')); };
+export const findDates = text => [...new Set((String(text || '').match(DATE_RE) || []).filter(slashDate))];
 // A date written on a pitch card ("posted Nov 22", "11/22", "22 November", "yesterday", "2 days ago").
 const DATE_ONE = new RegExp(DATE_RE.source);
 export const hasPostDate = text => DATE_ONE.test(String(text || '')) || /\b(today|yesterday|\d+\s*(h|hr|hrs|hours?|d|days?)\s+ago|posted\s+(on\s+)?\w+day)\b/i.test(String(text || ''));
@@ -164,7 +188,7 @@ export const MONEY_NOT_USD = /(£|€|¥|₹)\s?\d|\b\d[\d,.]*\s?(euros?|pounds 
 export function smallDigits(text) {
   const t = String(text || '');
   const out = [];
-  for (const m of t.matchAll(/(?<![\d$£€.,:/#-])\b([1-9])\b(?![\d.,:/%-]|\s?(%|percent|a\.m|p\.m|am\b|pm\b|st\b|nd\b|rd\b|th\b))/g)) {
+  for (const m of t.matchAll(/(?<![\d$£€.,:/#-])\b([1-9])\b(?![\d.,:/%-]|\s?(%|percent|a\.m|p\.m|am\b|pm\b|st\b|nd\b|rd\b|th\b)|\s(million|billion|trillion)\b)/g)) {
     const before = t.slice(Math.max(0, m.index - 14), m.index);
     if (/(No\.|number|Section|Chapter|Season|Episode|Week|Game|Route|Highway|Article|Level|Amendment|Title|Grade|Category|Class|Phase|Stage|Day|Act|Part|Vol\.|COVID-|Gen|iPhone|PS|Xbox|Windows)\s?$/i.test(before)) continue;
     if (new RegExp(`(${MONTHS})\\s?$`, 'i').test(before)) continue;

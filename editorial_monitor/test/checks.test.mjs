@@ -69,7 +69,8 @@ test('real articles: shape, interlinks, image, SEO', () => {
 
   const mamdani = read('www.themarysue.com').find(p => /84,000/.test(p.title));
   const r2 = articleChecks(mamdani, { site: tms }).findings;
-  assert.ok(r2.some(f => f.rule === 'seo.title'), 'Yoast default SEO title means it was not filled in');
+  assert.ok(r2.some(f => f.rule === 'seo.format' && /pipe and the site name/.test(f.note)), 'a typed SEO title that kept " | The Mary Sue" was filled in, but has the pipe');
+  assert.ok(!r2.some(f => f.rule === 'seo.title'));
   assert.ok(r2.some(f => f.rule === 'image.title' && /date/.test(f.note)));
 
   const car = read('www.operationsports.com')[0];

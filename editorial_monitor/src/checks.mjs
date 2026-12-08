@@ -1,8 +1,22 @@
 // Rule checks that code can measure exactly. Each finding is
 // { rule, severity: 'problem' | 'check', evidence, note }; `rule` is a key of catalog RULES.
 // 'problem' breaks a rule for sure; 'check' is likely wrong but needs a human eye.
-import { articleBlocks, links, unquoted, sentences, caseStyle, curseWords, drugWords, saWords, badCensoring, findDates, hasPostDate,
+import { articleBlocks, links, unquoted, quoteMask, sentences, caseStyle, curseWords, drugWords, saWords, badCensoring, findDates, hasPostDate,
   METRIC_RE, MONEY_NOT_USD, smallDigits, handles, hostOf, words, norm, clip, stripTags, SOCIAL, providerOf } from './text.mjs';
+
+// A paragraph's sentences as written, each with its own words only (quotes blanked). The quote
+// state is worked out over the whole paragraph, so a sentence in the middle of a quote that
+// started in an earlier sentence counts as quoted.
+export function ownSentences(text) {
+  const t = String(text || ''), m = quoteMask(t);
+  let at = 0;
+  return sentences(t).map(s => {
+    const i = t.indexOf(s, at);
+    if (i < 0) return { s, own: quoteMask(s) };
+    at = i + s.length;
+    return { s, own: m.slice(i, i + s.length) };
+  });
+}
 
 const f = (rule, severity, evidence, note = '') => ({ rule, severity, evidence: clip(String(evidence ?? ''), 400), note, by: 'code' });
 
@@ -97,8 +111,8 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
     const last = i === paras.length - 1;
     if (s.length < 2 && !last) out.push(f('format.two-sentences', 'problem', p.text));
     if (p.text.length > charsPerLine * 5) out.push(f('format.five-lines', 'check', clip(p.text, 220), `${p.text.length} characters, about ${Math.ceil(p.text.length / charsPerLine)} lines.`));
-    const opener = s.find(x => /^(And|But|Moreover)\b/.test(unquoted(x).trim()));
-    if (opener) out.push(f('format.openers', 'problem', opener));
+    const opener = ownSentences(p.text).find(x => /^(And|But|Moreover)\b/.test(x.own));
+    if (opener) out.push(f('format.openers', 'problem', opener.s));
     if (/^However\b/.test(p.text)) out.push(f('format.however', 'problem', s[0] || p.text));
   });
 
@@ -110,12 +124,13 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
     else if (style === 'maybe') out.push(f('format.h2', 'check', h.text, 'Most words are capitalized.'));
   }
 
-  const own = unquoted(body);
+  // Quotes are blanked one block at a time, so an unclosed quote can't swallow the next paragraph.
+  const own = blocks.filter(b => /^(p|h\d|list|quote)$/.test(b.type)).map(b => unquoted(b.text)).join(' ');
   const dates = findDates(own);
   if (dates.length) out.push(f('format.dates', 'check', dates.join(', '), 'Fine only if the story needs the date.'));
   const metric = [...own.matchAll(METRIC_RE), ...own.matchAll(MONEY_NOT_USD)].map(m => m[0]);
   if (metric.length) out.push(f('format.units', 'check', [...new Set(metric)].join(', ')));
-  const small = smallDigits(unquoted(paras.map(p => p.text).join(' ')));
+  const small = paras.flatMap(p => smallDigits(unquoted(p.text)));
   if (small.length) out.push(f('format.numbers', 'check', small.slice(0, 4).map(s => `…${s}…`).join(' | ')));
   const hs = Object.entries(handles(paras.map(p => p.text).join(' '))).filter(([, n]) => n > 1);
   if (hs.length) out.push(f('format.handles', 'problem', hs.map(([h, n]) => `@${h} (${n} times)`).join(', ')));
@@ -124,8 +139,8 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
   if (badStars.length) out.push(f('format.curses', 'check', badStars.join(', '), 'Use the first letter and stars (f***) or all stars (****).'));
   // Quotes are skipped when looking for the word, but the evidence is the whole sentence as
   // written, quote included, from its own paragraph.
-  const apparently = paras.flatMap(p => sentences(p.text)).find(x => /\bapparently\b/i.test(unquoted(x)));
-  if (apparently) out.push(f('value.apparently', 'check', apparently));
+  const apparently = paras.flatMap(p => ownSentences(p.text)).find(x => /\bapparently\b/i.test(x.own));
+  if (apparently) out.push(f('value.apparently', 'check', apparently.s));
 
   // Links
   const internal = [], seen = new Map();
@@ -175,7 +190,7 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
     else if (findDates(title).length || /\b(19|20)\d{2}\b/.test(title)) out.push(f('image.title', 'problem', title, 'Has a date.'));
     const cap = stripTags(img.caption);
     // Only the "Image by" start is checked: "Image by An Date on Pexels." is fine (the editor's ruling, 2026-12-08).
-    if (!/^Image by\s+\S/i.test(cap)) out.push(f('image.credit', 'problem', cap || '(empty)', 'Should start with "Image by".'));
+    if (!/^Images? by\s+\S/i.test(cap)) out.push(f('image.credit', 'problem', cap || '(empty)', 'Should start with "Image by".'));
     if (/instagram/i.test(cap + ' ' + title)) out.push(f('image.instagram', 'problem', cap || title));
   }
 
@@ -183,8 +198,9 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
   const seo = String(post.seoTitle || '').trim();
   const siteName = site.name.toLowerCase();
   // An empty SEO title shows as Yoast's default: the headline, a separator and the site name.
-  const yoastDefault = seo.toLowerCase().endsWith(site.name.toLowerCase()) && /\s[|–—-]\s*[^|–—-]+$/.test(seo);
-  if (!seo || norm(seo) === norm(post.title) || yoastDefault) out.push(f('seo.title', 'problem', seo || '(empty)', 'This is Yoast\'s default (the headline and site name), so the SEO title wasn\'t filled in.'));
+  // A typed title that kept " | Site name" on the end was filled in; seo.format flags the pipe.
+  const core = (seo.toLowerCase().endsWith(siteName) ? seo.slice(0, -siteName.length) : seo).replace(/\s*[|–—-]\s*$/, '');
+  if (!seo || norm(core) === norm(post.title)) out.push(f('seo.title', 'problem', seo || '(empty)', 'This is Yoast\'s default (the headline and site name), so the SEO title wasn\'t filled in.'));
   else {
     const bits = [];
     if (seo.includes('|')) bits.push('a pipe');
