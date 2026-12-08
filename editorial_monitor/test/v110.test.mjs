@@ -42,7 +42,7 @@ test('Cloudflare first; an account out of free neurons rests until 00:00 UTC and
   assert.deepEqual(seen, ['b', 'a']);
   assert.equal(keyStatus.get(s.cloudflareKeys[0]).until, nextUtcMidnight(now));
   assert.equal(nextUtcMidnight(now), Date.parse('2026-12-09T00:00:00Z'));
-  assert.equal(usageOf(s.cloudflareKeys[1], now).neurons, 209, 'Gemma 4: 20,000 in x 9,091 + 1,000 out x 27,273 per million');
+  assert.equal(usageOf(s.cloudflareKeys[1], now).neurons, 1109, 'Qwen3.8 27B: 20,000 in x 40,909 + 1,000 out x 290,909 per million');
   seen.length = 0;
   await callModel(s, { prompt: 'x' }, fetcher, () => now + 3600000);
   assert.deepEqual(seen, ['a'], 'the used-up account is skipped until midnight');
@@ -90,6 +90,20 @@ test('settings: Cloudflare keys need the account ID and token; ignores and diges
   assert.ok(validateSettings({ ignores: [{ rule: 'not.a.rule', text: 'x' }] }).errors.ignores);
   assert.deepEqual(validateSettings({ ignores: [{ rule: 'headline.dashes', text: ' AR-15 ' }] }).clean.ignores.map(x => x.text), ['AR-15']);
   assert.ok(validateSettings({ digestHour: 24 }).errors.digestHour);
+});
+
+test('1.1.1: saved 1.1.0 default models become Qwen3.8 27B once; a later pick is kept', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createSettings } = await import('../src/store.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'em-'));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ cloudflareModel: '@cf/google/gemma-4-26b-a4b-it', cloudflareFactModel: '@cf/openai/gpt-oss-120b' }));
+  const s = createSettings(dir);
+  assert.equal(s.get().cloudflareModel, '@cf/qwen/qwen3.8-27b');
+  assert.equal(s.get().cloudflareFactModel, '@cf/qwen/qwen3.8-27b');
+  s.save({ cloudflareModel: '@cf/google/gemma-4-26b-a4b-it' });
+  assert.equal(createSettings(dir).get().cloudflareModel, '@cf/google/gemma-4-26b-a4b-it');
 });
 
 test('Cloudflare model list: prices become neurons a check, and pros and cons follow', async () => {

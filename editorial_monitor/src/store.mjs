@@ -53,6 +53,13 @@ export function createSettings(dataDir) {
   const file = join(dataDir, 'settings.json');
   let saved = {};
   try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first start */ }
+  // 1.1.1: the 1.1.0 defaults (Gemma 4, gpt-oss-120b) become Qwen3.8 27B, once. A model the
+  // editor picks later is kept, because saving writes modelsV2.
+  if (!saved.modelsV2) {
+    if (saved.cloudflareModel === '@cf/google/gemma-4-26b-a4b-it') saved.cloudflareModel = DEFAULT_MODELS.cloudflare;
+    if (saved.cloudflareFactModel === '@cf/openai/gpt-oss-120b') saved.cloudflareFactModel = DEFAULT_MODELS.cloudflareFact;
+    saved.modelsV2 = true;
+  }
   // Older settings had one key per provider; it becomes the first of the list.
   const lists = s => Object.fromEntries(['cloudflare', 'gemini', 'mimo'].map(p => [`${p}Keys`, [...new Set([...(s[`${p}Keys`] || []), s[`${p}Key`]].filter(Boolean))]]));
   const merge = s => ({ ...DEFAULT_SETTINGS, ...s, ...lists(s), geminiKey: undefined, mimoKey: undefined, sites: Object.fromEntries(SITES.map(x => [x.id, { ...DEFAULT_SETTINGS.sites[x.id], ...(s.sites?.[x.id] || {}) }])) });

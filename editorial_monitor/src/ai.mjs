@@ -9,7 +9,7 @@ import { GUIDES } from './rules.mjs';
 import { norm, clip } from './text.mjs';
 
 export const DEFAULT_MODELS = {
-  cloudflare: '@cf/google/gemma-4-26b-a4b-it', cloudflareFact: '@cf/openai/gpt-oss-120b',
+  cloudflare: '@cf/qwen/qwen3.8-27b', cloudflareFact: '@cf/qwen/qwen3.8-27b',
   gemini: 'gemini-3.5-flash-lite', mimo: 'mimo-v2.6-flash',
 };
 export const PROVIDERS = ['cloudflare', 'gemini', 'mimo'];
@@ -31,7 +31,7 @@ export const nextUtcMidnight = ms => { const d = new Date(ms); return Date.UTC(d
 // Neurons per million tokens [input, output] from Cloudflare's pricing page (2026-12-08), to
 // estimate how much of each account's 10,000 a day is used. Unknown models aren't estimated.
 const NEURONS = {
-  '@cf/google/gemma-4-26b-a4b-it': [9091, 27273], '@cf/meta/llama-4-scout-17b-16e-instruct': [24545, 77273],
+  '@cf/qwen/qwen3.8-27b': [40909, 290909], '@cf/google/gemma-4-26b-a4b-it': [9091, 27273], '@cf/meta/llama-4-scout-17b-16e-instruct': [24545, 77273],
   '@cf/mistralai/mistral-small-3.1-24b-instruct': [31876, 50488], '@cf/openai/gpt-oss-120b': [31818, 68182],
   '@cf/qwen/qwen3-30b-a3b-fp8': [4625, 30475], '@cf/meta/llama-3.3-70b-instruct-fp8-fast': [26668, 204805], '@cf/meta/llama-3.1-8b-instruct-fp8-fast': [4119, 34868],
 };
