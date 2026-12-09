@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DEFAULT_MODELS, DEFAULT_ORDER, orderOf, usageOf, FREE_NEURONS } from './ai.mjs';
 import { RULES } from './catalog.mjs';
 import { SITES } from './sites.mjs';
+import { scoreOf, verdictOf } from './checks.mjs';
 
 export function openDb(dataDir) {
   const db = new DatabaseSync(join(dataDir, 'editorial.db'));
@@ -28,6 +29,24 @@ export function openDb(dataDir) {
   // 1.3.0: opened on the dashboard (seen), and when it was marked Done (done_at).
   if (!cols.includes('seen')) db.exec('ALTER TABLE checks ADD COLUMN seen INTEGER NOT NULL DEFAULT 0');
   if (!cols.includes('done_at')) db.exec('ALTER TABLE checks ADD COLUMN done_at INTEGER');
+  // 1.4.0: the Desk sorts by score, worked out from the findings again on every start, so a
+  // weight change reaches old checks too.
+  if (!cols.includes('score')) db.exec('ALTER TABLE checks ADD COLUMN score INTEGER NOT NULL DEFAULT 0');
+  // 1.4.0: "Description on the card" isn't flagged any more (the editor's ruling, 2026-12-09).
+  // Only those findings go; everything else on a check, and its Done state, stays as it was.
+  const parse = s => { try { return JSON.parse(s); } catch { return null; } };
+  const drop = fs => (Array.isArray(fs) ? fs.filter(f => f?.rule !== 'pitch.description') : fs);
+  const upd = db.prepare('UPDATE checks SET findings = ?, prev_findings = ?, verdict = ?, score = ? WHERE id = ?');
+  db.exec('BEGIN');
+  for (const r of db.prepare('SELECT id, findings, prev_findings, verdict, score FROM checks WHERE findings IS NOT NULL').all()) {
+    const fs = parse(r.findings);
+    if (!Array.isArray(fs)) continue;
+    const kept = drop(fs), changed = kept.length !== fs.length, score = scoreOf(kept);
+    if (!changed && score === r.score) continue;
+    const prev = changed && r.prev_findings ? JSON.stringify(drop(parse(r.prev_findings))) : r.prev_findings;
+    upd.run(JSON.stringify(kept), prev, changed && r.verdict ? verdictOf(kept) : r.verdict, score, r.id);
+  }
+  db.exec('COMMIT');
   return db;
 }
 
@@ -69,7 +88,7 @@ export function createSettings(dataDir) {
   }
   // Older settings had one key per provider; it becomes the first of the list.
   const lists = s => Object.fromEntries(['cloudflare', 'gemini', 'mimo'].map(p => [`${p}Keys`, [...new Set([...(s[`${p}Keys`] || []), s[`${p}Key`]].filter(Boolean))]]));
-  const merge = s => ({ ...DEFAULT_SETTINGS, ...s, ...lists(s), geminiKey: undefined, mimoKey: undefined, sites: Object.fromEntries(SITES.map(x => [x.id, { ...DEFAULT_SETTINGS.sites[x.id], ...(s.sites?.[x.id] || {}) }])) });
+  const merge = s => ({ ...DEFAULT_SETTINGS, ...s, ...lists(s), geminiKey: undefined, mimoKey: undefined, ignores: (s.ignores || []).filter(x => RULES[x?.rule]), sites: Object.fromEntries(SITES.map(x => [x.id, { ...DEFAULT_SETTINGS.sites[x.id], ...(s.sites?.[x.id] || {}) }])) });
   let current = merge(saved);
   return {
     get: () => current,

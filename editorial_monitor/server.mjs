@@ -12,7 +12,7 @@ import { createBridge } from './src/alerts.mjs';
 import { RULES } from './src/catalog.mjs';
 import { SITES } from './src/sites.mjs';
 import { callModel, keysOf, keyStatus, hasAI, PROVIDERS, PROVIDER_NAME, listCloudflareModels, CHECK_TOKENS } from './src/ai.mjs';
-import { verdictOf, applyIgnores, findingKey, visible } from './src/checks.mjs';
+import { verdictOf, scoreOf, applyIgnores, findingKey, visible } from './src/checks.mjs';
 
 const DATA = process.env.DATA_DIR || '/data';
 const PORT = Number(process.env.PORT || 8099);
@@ -81,7 +81,7 @@ function state(url) {
   const tab = sp.get('tab') === 'done' ? 'done' : 'needs';
   const limit = Math.min(2000, Math.max(1, Number(sp.get('limit')) || 100));
   const w = deskWhere(p, tab), m = mineSql();
-  const order = tab === 'done' ? 'COALESCE(k.done_at, k.finished_at) DESC' : `k.verdict = 'problem' DESC, ${m.sql} DESC, k.finished_at DESC`;
+  const order = tab === 'done' ? 'COALESCE(k.done_at, k.finished_at) DESC' : `k.score DESC, ${m.sql} DESC, k.finished_at DESC`; // most serious first (checks.mjs scoreOf)
   const needs = q(`${JOIN} WHERE ${w.sql} ORDER BY ${order} LIMIT ${limit}`, ...w.args, ...(tab === 'done' ? [] : m.args)).map(listRow);
   const shown = one(`${COUNT} WHERE ${w.sql}`, ...w.args).n;
   // Unfiltered numbers for the summary, the filters and the menu badge.
@@ -159,7 +159,7 @@ async function body(req) {
 }
 
 // Saves a check's findings after some were hidden or shown again, with the verdict that follows.
-function saveFindings(id, findings) { db.prepare('UPDATE checks SET findings = ?, verdict = ? WHERE id = ?').run(JSON.stringify(findings), verdictOf(findings), id); }
+function saveFindings(id, findings) { db.prepare('UPDATE checks SET findings = ?, verdict = ?, score = ? WHERE id = ?').run(JSON.stringify(findings), verdictOf(findings), scoreOf(findings), id); }
 // A new "Never flag this again" entry also clears it from the checks still open on the Desk.
 function reapplyIgnore(ignore) {
   for (const r of q(`SELECT id, findings FROM checks WHERE status = 'done' AND findings LIKE ? AND finished_at > ?`, `%"rule":"${ignore.rule}"%`, Date.now() - 14 * 86400000)) {

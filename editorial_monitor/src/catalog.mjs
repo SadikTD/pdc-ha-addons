@@ -5,7 +5,6 @@
 export const RULES = {
   // Pitch
   'pitch.sources': { stage: 'pitch', by: 'code', guide: 'stories', title: 'Sources on the card', quote: 'The description says what the video or article is about.' },
-  'pitch.description': { stage: 'pitch', by: 'code', guide: 'stories', title: 'Description on the card', quote: 'The description says what the video or article is about.' },
   'pitch.post-date': { stage: 'pitch', by: 'code', guide: 'stories', title: 'Original post date on the card', quote: 'Original post date is written on the card. (Needed for every TikTok, X, Reddit and YouTube pitch.)' },
   'pitch.fresh': { stage: 'pitch', by: 'code', guide: 'stories', title: 'Fresh enough', quote: 'Is it fresh enough? News: under 24 hours. Social stories: up to a week.' },
   'pitch.three-cs': { stage: 'pitch', by: 'ai', guide: 'stories', title: 'Hits one of the three Cs', quote: 'Every pitch must hit at least one of the three Cs:' },
@@ -46,7 +45,10 @@ export const RULES = {
   'format.curses': { stage: 'article', by: 'code', guide: 'format', title: 'Curse words censored', quote: 'Censor curse words (first letter + stars, or all stars)' },
   'format.past-tense': { stage: 'article', by: 'ai', guide: 'format', title: 'Past tense', quote: 'Past tense for things that already happened.' },
   'source.linked': { stage: 'article', by: 'code', guide: 'quickref', title: 'Source named and linked early', quote: 'Source named and linked in the first three paragraphs' },
-  'source.original': { stage: 'article', by: 'ai', guide: 'value', title: 'Cite the original', quote: 'Cite the original. If a news site is quoting a TikTok, link the TikTok, not the news site.' },
+  // The editor's own rules (2026-12-09), not in the guides: guide 'editor', quote is the editor's wording.
+  'source.social-link': { stage: 'article', by: 'code', guide: 'editor', title: 'Social post linked in the text', quote: 'If the article is about social media content, the link to that post or video is hyperlinked in the content.' },
+  'headline.body-quote': { stage: 'article', by: 'code', guide: 'editor', title: 'Headline quote in the article', quote: 'A quote in the headline must be in the content as well, as is, not paraphrased.' },
+  'source.original':{ stage: 'article', by: 'ai', guide: 'value', title: 'Cite the original', quote: 'Cite the original. If a news site is quoting a TikTok, link the TikTok, not the news site.' },
 
   // Content and accuracy
   'value.add': { stage: 'article', by: 'ai', guide: 'value', title: 'Adds something new', quote: 'Only describing what’s in the video is against our rules and our partners’ rules.' },

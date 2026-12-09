@@ -264,7 +264,7 @@ async function pageDesk() {
   const today = `<section class="card table-card today" aria-labelledby="h-today"><div class="card-head"><h2 id="h-today">Last 24 hours</h2></div>
     ${active.length ? `<table class="t num"><caption class="sr-only">Checks in the last 24 hours by site</caption><thead><tr><th scope="col">Site</th><th scope="col">Pitches</th><th scope="col">Articles</th><th scope="col">Problems</th><th scope="col">To check</th><th scope="col">Passed</th></tr></thead>
     <tbody>${active.map(x => `<tr><th scope="row">${site(x.id)}${x.enabled ? '' : ' <span class="muted">(off)</span>'}</th><td>${by(x.id, 'pitch')}</td><td>${by(x.id, 'article')}</td><td>${by(x.id, '', 'problem')}</td><td>${by(x.id, '', 'check')}</td><td>${by(x.id, '', 'clear')}</td></tr>`).join('')}</tbody></table>` : '<p class="empty">Nothing was checked in the last 24 hours.</p>'}</section>`;
-  return `<header class="head"><div><h1>Desk</h1><p>Stories that break a rule or need a second look. Press Done when you've handled one; it moves to the Done tab, where you can put it back.</p></div></header>
+  return `<header class="head"><div><h1>Desk</h1><p>Stories that break a rule or need a second look, most serious first. Press Done when you've handled one; it moves to the Done tab, where you can put it back.</p></div></header>
     <div data-part="top">${setup}${hero}</div><div class="desk"><section aria-label="Stories">${toolbar}<div data-part="list">${list}</div></section><div data-part="live">${live}</div></div><div data-part="today">${today}</div>
     <p class="foot">Editorial Monitor ${esc(s.version)}. Running since ${when(s.startedAt)}.</p>`;
 }

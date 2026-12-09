@@ -65,7 +65,6 @@ const DAY = 86400000, SOURCE_MAX_AGE = 7 * DAY;
 export function pitchChecks({ title, description, sources = [], created, sourceInfo = [], descriptionKnown = true }) {
   const out = headlineChecks(title);
   if (!sources.length) out.push(f('pitch.sources', 'problem', 'No source links on the card.'));
-  if (descriptionKnown && !String(description || '').trim()) out.push(f('pitch.description', 'check', 'The card has no description.'));
   const social = sources.filter(s => SOCIAL.has(providerOf(s)));
   if (descriptionKnown && social.some(s => ['tiktok', 'x', 'reddit', 'youtube'].includes(providerOf(s))) && !hasPostDate(description)) {
     out.push(f('pitch.post-date', 'check', 'No original post date written on the card.', `Source: ${social[0]}`));
@@ -170,6 +169,18 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
   if (!early.length) out.push(f('source.linked', 'problem', 'No outside source link in the first three paragraphs.'));
   for (const l of early) if (words(l.text).length > 4) out.push(f('format.source-link-text', 'check', `"${l.text}"`, 'Only the source\'s name should be the link.'));
 
+  // A story about a social post links to it in the text; the embed alone doesn't count (the
+  // editor's rule, 2026-12-09). Any link to the same platform passes.
+  const social = [...cardSources, ...blocks.filter(b => b.type === 'embed' || b.type === 'bare-link').map(b => b.url)].filter(u => u && SOCIAL.has(providerOf(u)));
+  const textLinks = paras.flatMap(p => links(p.html)).map(l => providerOf(l.href));
+  if (social.length && !social.some(u => textLinks.includes(providerOf(u)))) out.push(f('source.social-link', 'problem', social[0], 'No link to this post in the article text; the embed doesn\'t count.'));
+
+  // A quote in the headline appears word for word in the article (the editor's rule, 2026-12-09).
+  // Words only: quote marks go, apostrophes inside words stay.
+  const plain = s => ` ${norm(s).replace(/"|\B'|'\B/g, ' ').replace(/\s+/g, ' ').trim()} `;
+  const bodyPlain = plain(body);
+  for (const hq of headlineQuotes(post.title)) if (!bodyPlain.includes(plain(hq))) out.push(f('headline.body-quote', 'problem', hq, 'Not in the article word for word.'));
+
   // Embeds
   const embeds = blocks.filter(b => b.type === 'embed');
   const bare = blocks.filter(b => b.type === 'bare-link');
@@ -242,7 +253,19 @@ export function metaLooksTyped(post) {
 // A finding's verdict counts only what's still shown: findings marked hidden don't.
 export const visible = fs => (fs || []).filter(f => !f.hidden);
 export const verdictOf = fs => (visible(fs).some(f => f.severity === 'problem') ? 'problem' : visible(fs).length ? 'check' : 'clear');
-export const findingKey = f => `${f.rule}|${norm(String(f.evidence || '').replace(/^"|"$/g, ''))}`;
+// Quotes in a headline: ‘…’, “…”, '…' or "…". A closing mark followed by a letter is an
+// apostrophe (‘It’s over’), not the end of the quote.
+export const headlineQuotes = t => [...String(t || '').matchAll(/‘(.+?)’(?![a-z])|“(.+?)”|(?<![\w’'])'(.+?)'(?![a-z])|"(.+?)"/gi)]
+  .map(m => (m[1] || m[2] || m[3] || m[4]).trim()).filter(x => norm(x));
+
+// Desk order (the editor's ask, 2026-12-09): what needs them most comes first. A sure problem
+// counts 10, a "to check" 1, and rules that can hurt the site (legal, partner bans, missing
+// source, wrong quotes) count ten times that.
+const MAJOR = new Set(['image.present', 'source.linked', 'source.social-link', 'headline.body-quote', 'headline.source-only', 'headline.commenter-quote', 'headline.bad-words', 'headline.sa',
+  'value.quotes', 'value.minor', 'value.alleged', 'value.police', 'value.sensitive', 'value.claims-linked', 'image.banned', 'image.mugshot', 'image.instagram', 'embed.instagram', 'embed.curses',
+  'format.curses', 'links.crime', 'pitch.sources', 'pitch.fresh', 'pitch.sensitive', 'pitch.real', 'pitch.dont-pitch']);
+export const scoreOf = fs => visible(fs).reduce((n, x) => n + (x.severity === 'problem' ? 10 : 1) * (MAJOR.has(x.rule) ? 10 : 1), 0);
+export const findingKey =f => `${f.rule}|${norm(String(f.evidence || '').replace(/^"|"$/g, ''))}`;
 
 // Wording the editor marked "Never flag this again" ({ rule, text }). A finding whose evidence
 // is that text is dropped; one that lists several ("AR-15, self-driving") loses just that part.

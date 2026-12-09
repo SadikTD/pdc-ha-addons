@@ -9,7 +9,7 @@
 // findings never send twice.
 import { createHash } from 'node:crypto';
 import { SITES, withSettings } from './sites.mjs';
-import { pitchChecks, articleChecks, applyIgnores, verdictOf } from './checks.mjs';
+import { pitchChecks, articleChecks, applyIgnores, verdictOf, scoreOf } from './checks.mjs';
 import { fetchPost, linkTargets } from './wp.mjs';
 import { readSource, readEmbeds } from './sources.mjs';
 import { callModel, pitchPrompt, articlePrompt, vetFindings, verifyPrompt, applyVerdicts, hasAI, factCheck, fixPrompt, applyFixes, needsFix, keysOf, usageOf, FREE_NEURONS } from './ai.mjs';
@@ -255,8 +255,8 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
   function finish(check, findings, info) {
     // A recheck keeps the last result, so the dashboard can show what was fixed and what's new.
     const prev = check.findings ?? one('SELECT findings FROM checks WHERE id = ?', check.id)?.findings ?? null;
-    run(`UPDATE checks SET status = 'done', verdict = ?, findings = ?, info = ?, error = NULL, finished_at = ?, attempts = attempts + 1, prev_findings = COALESCE(?, prev_findings) WHERE id = ?`,
-      verdictOf(findings), JSON.stringify(findings), JSON.stringify(info), clock(), prev, check.id);
+    run(`UPDATE checks SET status = 'done', verdict = ?, score = ?, findings = ?, info = ?, error = NULL, finished_at = ?, attempts = attempts + 1, prev_findings = COALESCE(?, prev_findings) WHERE id = ?`,
+      verdictOf(findings), scoreOf(findings), JSON.stringify(findings), JSON.stringify(info), clock(), prev, check.id);
   }
 
   async function work(check) {
