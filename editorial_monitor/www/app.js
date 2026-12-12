@@ -62,7 +62,7 @@ async function api(path, opts = {}) {
 }
 const LIST0 = { q: '', verdict: '', kind: '', site: '', writer: '', mine: false, from: '', to: '', limit: 100 };
 const ui = {
-  state: null, filter: { tab: '', kind: '', site: '', q: '', mine: false, limit: 100 }, list: { ...LIST0 }, rulesGuide: 'quickref', detail: null, ruleData: null,
+  state: null, filter: { tab: '', kind: '', site: '', q: '', mine: false, verdict: '', sort: '', limit: 100 }, list: { ...LIST0 }, rulesGuide: 'quickref', detail: null, ruleData: null,
   sel: new Set(), lsel: new Set(), order: [], wdays: 30, msgFilter: '', actFilter: '', undo: null, lbOpen: null,
 };
 let RULES = {};
@@ -186,8 +186,8 @@ function thumb(c) {
   if (c.kind === 'article' && c.status === 'done') return `<span class="thumb" title="No featured image">${icon('imageOff')}</span>`;
   return `<span class="thumb">${icon('pitch')}</span>`;
 }
-const deskParams = () => { const f = ui.filter; return new URLSearchParams(Object.entries({ tab: f.tab, kind: f.kind, site: f.site, q: f.q, mine: f.mine ? '1' : '', limit: f.limit }).filter(([, v]) => v)); };
-const filtered = f => Boolean(f.kind || f.site || f.q || f.mine);
+const deskParams = () => { const f = ui.filter; return new URLSearchParams(Object.entries({ tab: f.tab, kind: f.kind, site: f.site, q: f.q, mine: f.mine ? '1' : '', verdict: f.verdict, sort: f.sort, limit: f.limit }).filter(([, v]) => v)); };
+const filtered = f => Boolean(f.kind || f.site || f.q || f.mine || f.verdict);
 // A Desk row: select box, the story (opens the drawer), and Done (or Back on the Done tab).
 function rowHtml(c) {
   const done = ui.filter.tab === 'done', sel = ui.sel.has(c.id), { p, c: k } = counts(c.findings);
@@ -235,11 +235,15 @@ async function pageDesk() {
       </div></div></section>`;
   const setup = missing.length ? `<div class="callout"><p><strong>Finish setup.</strong> Add ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')} to start monitoring.</p><a class="btn primary sm" href="#/settings">Open settings</a></div>` : '';
   const kinds = [['', 'All'], ['pitch', 'Pitches'], ['article', 'Articles']];
+  const verdicts = [['', 'All issues'], ['problem', 'Problems'], ['check', 'To check']];
+  const sorts = [{ value: '', label: done ? 'Recently done' : 'Most serious first' }, { value: 'new', label: 'Newest first' }, { value: 'old', label: 'Oldest first' }];
   const toolbar = `<div class="toolbar"><div class="toolbar-l"><div class="seg" role="radiogroup" aria-label="List"><button type="button" role="radio" aria-checked="${!done}" data-dtab="">Needs you <span class="num muted">${n}</span></button><button type="button" role="radio" aria-checked="${done}" data-dtab="done">Done</button></div>
       <div class="search-wrap">${icon('search')}<label class="sr-only" for="dq">Search the Desk</label><input id="dq" class="input" type="search" placeholder="Search headlines or writers" value="${esc(f.q)}"></div></div>
     <div class="toolbar-r" role="group" aria-label="Filters"><button type="button" class="pill" aria-pressed="${f.mine}" data-fmine>${mineTag}<span class="sr-only">only</span><span class="n num">${mine}</span></button>
+      <div class="seg" role="radiogroup" aria-label="Severity">${verdicts.map(([k, l]) => `<button type="button" role="radio" aria-checked="${f.verdict === k}" data-fverdict="${k}">${l}</button>`).join('')}</div>
       <div class="seg" role="radiogroup" aria-label="Kind">${kinds.map(([k, l]) => `<button type="button" role="radio" aria-checked="${f.kind === k}" data-fkind="${k}">${l}</button>`).join('')}</div>
-      ${s.sites.map(x => `<button type="button" class="pill" aria-pressed="${f.site === x.id}" data-fsite="${x.id}"><span class="site ${x.id}">${x.label}</span><span class="n num">${sum(r => r.site === x.id)}</span></button>`).join('')}</div></div>`;
+      ${s.sites.map(x => `<button type="button" class="pill" aria-pressed="${f.site === x.id}" data-fsite="${x.id}"><span class="site ${x.id}">${x.label}</span><span class="n num">${sum(r => r.site === x.id)}</span></button>`).join('')}
+      ${listbox('fsort', 'Sort', sorts, f.sort, { attrs: 'data-fsort', srLabel: true })}</div></div>`;
   const selN = ui.sel.size, allSel = s.needs.length > 0 && s.needs.every(c => ui.sel.has(c.id));
   const head = `<div class="list-head"><label class="row-check"><input type="checkbox" data-sel-all${allSel ? ' checked' : ''}><span class="sr-only">Select all shown</span></label>
     <span class="list-count">${selN ? `<b class="num">${selN}</b> selected` : `${plural(s.shown, 'story', 'stories')}${s.needs.length < s.shown ? `, showing ${s.needs.length}` : ''}`}</span>
@@ -724,7 +728,7 @@ function feedbackText(w) {
 // ---------- events ----------
 document.addEventListener('click', async e => {
   if (e.target.closest('.row-check') || e.target.closest('.lb-wrap')) return; // select boxes and listboxes have their own handlers
-  const t = e.target.closest('#toast-undo,#toast-x,#more,[data-more-link],[data-done],[data-undone],[data-bulk-done],[data-bulk-undone],[data-sel-clear],[data-done-all],[data-dtab],[data-fmine],[data-more-desk],[data-clear-filters],[data-lmine],[data-lclear],[data-more-list],[data-lbulk-done],[data-lbulk-undone],[data-lsel-clear],[data-wdays],[data-msgf],[data-actf],[data-step],[data-msg-writer],[data-goto],[data-order],[data-open],[data-close],[data-fkind],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-copy-fix],[data-not-issue],[data-fhide],[data-fforever],[data-funhide],[data-locate],[data-feedback],[data-ignore-remove],[data-model-try],#refresh-models,[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#test-digest,#show-keys,#scrim,#theme');
+  const t = e.target.closest('#toast-undo,#toast-x,#more,[data-more-link],[data-done],[data-undone],[data-bulk-done],[data-bulk-undone],[data-sel-clear],[data-done-all],[data-dtab],[data-fmine],[data-more-desk],[data-clear-filters],[data-lmine],[data-lclear],[data-more-list],[data-lbulk-done],[data-lbulk-undone],[data-lsel-clear],[data-wdays],[data-msgf],[data-actf],[data-step],[data-msg-writer],[data-goto],[data-order],[data-open],[data-close],[data-fkind],[data-fverdict],[data-fsite],[data-lverdict],[data-lkind],[data-lsite-toggle],[data-guide],[data-recheck],[data-dismiss],[data-undismiss],[data-copy],[data-copy-fix],[data-not-issue],[data-fhide],[data-fforever],[data-funhide],[data-locate],[data-feedback],[data-ignore-remove],[data-model-try],#refresh-models,[data-sw],[data-site-sw],[data-resend],[data-writer],[data-key-add],[data-key-remove],[data-jump],#refresh-rules,#test-ai,#test-wa,#test-digest,#show-keys,#scrim,#theme');
   if (!t) return;
   const d = t.dataset;
   if (t.id === 'theme') {
@@ -750,7 +754,7 @@ document.addEventListener('click', async e => {
   }
   if ('dtab' in d) { ui.filter.tab = d.dtab; ui.filter.limit = 100; ui.sel.clear(); return render(); }
   if ('fmine' in d) { ui.filter.mine = !ui.filter.mine; ui.filter.limit = 100; ui.sel.clear(); return render(); }
-  if ('clearFilters' in d) { Object.assign(ui.filter, { kind: '', site: '', q: '', mine: false, limit: 100 }); ui.sel.clear(); const q = $('#dq'); if (q) q.value = ''; return render(); }
+  if ('clearFilters' in d) { Object.assign(ui.filter, { kind: '', site: '', q: '', mine: false, verdict: '', limit: 100 }); ui.sel.clear(); const q = $('#dq'); if (q) q.value = ''; return render(); }
   if ('moreDesk' in d) { ui.filter.limit += 100; return render(); }
   if ('selClear' in d) { ui.sel.clear(); return render(); }
   if ('lmine' in d) { ui.list.mine = !ui.list.mine; ui.list.limit = 100; return render(); }
@@ -781,6 +785,7 @@ document.addEventListener('click', async e => {
   if (d.open) { location.hash = `#/check/${d.open}`; return; }
   if (d.jump) { e.preventDefault(); document.getElementById(d.jump)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return; }
   if (t.matches('[role="radio"]')) t.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]').forEach(r => r.setAttribute('aria-checked', r === t));
+  if ('fverdict' in d) { ui.filter.verdict = d.fverdict; ui.filter.limit = 100; ui.sel.clear(); return render(); }
   if ('fkind' in d) { ui.filter.kind = d.fkind; ui.filter.limit = 100; ui.sel.clear(); return render(); }
   if ('fsite' in d) { ui.filter.site = ui.filter.site === d.fsite ? '' : d.fsite; ui.filter.limit = 100; ui.sel.clear(); return render(); }
   if ('lverdict' in d) { ui.list.verdict = d.lverdict; ui.list.limit = 100; return render(); }
@@ -818,7 +823,7 @@ document.addEventListener('click', async e => {
   if (d.undone) return busy(() => markUndone([Number(d.undone)]));
   if ('bulkDone' in d) return busy(() => markDone([...ui.sel]));
   if ('bulkUndone' in d) return busy(() => markUndone([...ui.sel]));
-  if ('doneAll' in d) return busy(() => markDone(null, { kind: ui.filter.kind, site: ui.filter.site, q: ui.filter.q, mine: ui.filter.mine ? '1' : '' }));
+  if ('doneAll' in d) return busy(() => markDone(null, { kind: ui.filter.kind, site: ui.filter.site, q: ui.filter.q, mine: ui.filter.mine ? '1' : '', verdict: ui.filter.verdict }));
   if ('lbulkDone' in d) return busy(() => markDone([...ui.lsel]));
   if ('lbulkUndone' in d) return busy(() => markUndone([...ui.lsel]));
   if ('msgWriter' in d) return busy(async () => { await copyText(writerMsg(ui.detail)); t.querySelector('span').textContent = 'Copied'; }, 'Message for the writer copied');
@@ -867,6 +872,7 @@ let qTimer;
 document.addEventListener('lbchange', e => {
   const k = e.target.dataset?.modelPick;
   if (k) $(`[data-model-info="${k}"]`).innerHTML = modelInfo(k, e.target.value);
+  if ('fsort' in e.target.dataset) { ui.filter.sort = e.target.value; ui.filter.limit = 100; render(); }
   if ('lwriter' in e.target.dataset) { ui.list.writer = e.target.value; ui.list.limit = 100; render(); }
 });
 document.addEventListener('change', e => {

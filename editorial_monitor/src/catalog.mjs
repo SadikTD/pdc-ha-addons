@@ -52,7 +52,6 @@ export const RULES = {
 
   // Content and accuracy
   'value.add': { stage: 'article', by: 'ai', guide: 'value', title: 'Adds something new', quote: 'Only describing what’s in the video is against our rules and our partners’ rules.' },
-  'value.comments': { stage: 'article', by: 'ai', guide: 'value', title: 'Comments used rarely', quote: 'Never write a whole section about comments.' },
   'value.comment-balance': { stage: 'article', by: 'ai', guide: 'value', title: 'Balanced comments', quote: 'Each negative comment needs a positive one to balance it.' },
   'value.tone': { stage: 'article', by: 'ai', guide: 'value', title: 'Neutral tone', quote: 'Tone: we report the drama, we don’t join it' },
   'value.apparently': { stage: 'article', by: 'code', guide: 'value', title: 'Words to avoid', quote: 'Also avoid: too many colons, “apparently,” saying the same thing twice, sounding stiff or robotic, and random bold text.' },
@@ -66,7 +65,7 @@ export const RULES = {
 
   // Interlinks
   'links.count': { stage: 'article', by: 'code', guide: 'interlinks', title: 'Enough interlinks', quote: 'Most sites need at least two in every article. Attack of the Fanboy needs one.' },
-  'links.anchor-length': { stage: 'article', by: 'code', guide: 'interlinks', title: 'Anchor 3 to 5 words', quote: 'The linked words (the “anchor text”) should be 3 to 5 words, 7 at most.' },
+  'links.anchor-length': { stage: 'article', by: 'code', guide: 'interlinks', title: 'Anchor 7 words at most', quote: 'The linked words (the “anchor text”) should be 3 to 5 words, 7 at most.' },
   'links.repeat': { stage: 'article', by: 'code', guide: 'interlinks', title: 'No repeated links', quote: 'Never use the same link twice in one article.' },
   'links.same-paragraph': { stage: 'article', by: 'code', guide: 'interlinks', title: 'One link per paragraph', quote: 'Never put two links in the same paragraph.' },
   'links.click-here': { stage: 'article', by: 'code', guide: 'interlinks', title: 'No "click here"', quote: 'No “click here” or “read more.”' },

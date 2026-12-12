@@ -70,6 +70,7 @@ function deskWhere(p, tab) {
   const where = [tab === 'done' ? `k.status = 'done' AND k.dismissed = 1` : `k.status = 'done' AND k.verdict IN ('problem', 'check') AND k.dismissed = 0`], args = [];
   if (p.kind) { where.push('k.kind = ?'); args.push(p.kind); }
   if (p.site) { where.push('c.site = ?'); args.push(p.site); }
+  if (p.verdict === 'problem' || p.verdict === 'check') { where.push('k.verdict = ?'); args.push(p.verdict); }
   if (p.q) { where.push('(c.title LIKE ? OR c.writer LIKE ?)'); args.push(`%${p.q}%`, `%${p.q}%`); }
   if (p.mine === '1' || p.mine === true) { const m = mineSql(); where.push(m.sql); args.push(...m.args); }
   return { sql: where.join(' AND '), args };
@@ -77,12 +78,14 @@ function deskWhere(p, tab) {
 
 function state(url) {
   const now = Date.now(), dayAgo = now - 86400000, sp = url.searchParams;
-  const p = Object.fromEntries(['kind', 'site', 'q', 'mine'].map(k => [k, sp.get(k) || '']));
+  const p = Object.fromEntries(['kind', 'site', 'q', 'mine', 'verdict'].map(k => [k, sp.get(k) || '']));
   const tab = sp.get('tab') === 'done' ? 'done' : 'needs';
   const limit = Math.min(2000, Math.max(1, Number(sp.get('limit')) || 100));
   const w = deskWhere(p, tab), m = mineSql();
-  const order = tab === 'done' ? 'COALESCE(k.done_at, k.finished_at) DESC' : `k.score DESC, ${m.sql} DESC, k.finished_at DESC`; // most serious first (checks.mjs scoreOf)
-  const needs = q(`${JOIN} WHERE ${w.sql} ORDER BY ${order} LIMIT ${limit}`, ...w.args, ...(tab === 'done' ? [] : m.args)).map(listRow);
+  // Default: most serious first (checks.mjs scoreOf); Done tab: last done first. Or by when it was checked.
+  const sort = { new: 'k.finished_at DESC', old: 'k.finished_at ASC' }[sp.get('sort')];
+  const order = sort || (tab === 'done' ? 'COALESCE(k.done_at, k.finished_at) DESC' : `k.score DESC, ${m.sql} DESC, k.finished_at DESC`);
+  const needs = q(`${JOIN} WHERE ${w.sql} ORDER BY ${order} LIMIT ${limit}`, ...w.args, ...(sort || tab === 'done' ? [] : m.args)).map(listRow);
   const shown = one(`${COUNT} WHERE ${w.sql}`, ...w.args).n;
   // Unfiltered numbers for the summary, the filters and the menu badge.
   const open = q(`SELECT c.site, k.kind, k.verdict, ${m.sql} AS mine, k.seen, COUNT(*) AS n FROM checks k JOIN cards c ON c.key = k.card_key

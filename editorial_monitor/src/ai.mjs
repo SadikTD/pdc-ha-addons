@@ -306,6 +306,8 @@ ${guideBlock(rules, GUIDES.map(g => g.key))}
 Rules you may report (use these ids only):
 ${ruleList('article')}
 
+For format.h2-comment, the fix says the same point the way you'd text a friend about it: keep every specific (who, what, the key detail) and only change the tone, with natural words like "the", "even", "still". Never make it vaguer or swap details for general words. Example: "Police release statement on missing hiker found alive" becomes "Police finally explained how the missing hiker was found alive", not "Police finally spoke".
+
 Already checked by code, don't repeat: article shape, word count, sentence counts, paragraph length, And/But/However openers, H2 case and period, dates, units, digits, @handles, curse words, interlink count and anchor length, repeated links, embed presence, image size, credit format, SEO title format, tags present, categories.
 
 === The article ===
@@ -379,7 +381,7 @@ const WHAT = {
   headline: 'Rewrite the whole headline', 'format.openers': 'Rewrite the sentence', 'format.however': 'Rewrite the sentence so the paragraph doesn\'t start with "However"',
   'format.h2': 'Rewrite the H2', 'format.five-lines': 'Split the paragraph into two paragraphs, separated by a blank line, without changing the words',
   'format.dates': 'Rewrite the words without the date', 'format.source-link-text': 'Give only the source\'s name, which is all that should be linked',
-  'value.apparently': 'Rewrite the sentence without "apparently"', 'links.anchor-length': 'Give new link text of 3 to 5 words from the same sentence that describes what happens in the linked story',
+  'value.apparently': 'Rewrite the sentence without "apparently"', 'links.anchor-length': 'Give new link text of 3 to 7 words from the same sentence that describes what happens in the linked story',
   'links.click-here': 'Give new link text of 3 to 5 words that describes the linked story', seo: 'Write the SEO title: a short sentence-case sentence someone would type into Google, no site name, pipe or colon',
   'image.credit': 'Rewrite the credit so it starts with "Image by"',
 };

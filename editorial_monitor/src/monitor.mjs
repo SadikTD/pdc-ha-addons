@@ -9,7 +9,7 @@
 // findings never send twice.
 import { createHash } from 'node:crypto';
 import { SITES, withSettings } from './sites.mjs';
-import { pitchChecks, articleChecks, applyIgnores, verdictOf, scoreOf } from './checks.mjs';
+import { pitchChecks, articleChecks, applyIgnores, verdictOf, scoreOf, editorRulings } from './checks.mjs';
 import { fetchPost, linkTargets } from './wp.mjs';
 import { readSource, readEmbeds } from './sources.mjs';
 import { callModel, pitchPrompt, articlePrompt, vetFindings, verifyPrompt, applyVerdicts, hasAI, factCheck, fixPrompt, applyFixes, needsFix, keysOf, usageOf, FREE_NEURONS } from './ai.mjs';
@@ -241,7 +241,7 @@ export function createMonitor({ db, settings, rules, bridge, fetcher = fetch, we
       sources: [...embedTexts, ...sourceTexts], targets,
     }), material, image);
     const fc = await fact(post.title, [...embedTexts, ...sourceTexts]);
-    const findings = await polish([...code, ...a.findings, ...fc.findings], { site: site.name, title: post.title, targets });
+    const findings = await polish(editorRulings([...code, ...a.findings, ...fc.findings], [...embedTexts, ...sourceTexts]), { site: site.name, title: post.title, targets });
     const info = {
       engine: a.engine, factEngine: fc.engine || null, sawImage: Boolean(image && a.sawImage),
       aiNote: [a.note || (image && !a.sawImage ? 'The fallback model can\'t see images, so the image wasn\'t looked at' : null), fc.note].filter(Boolean).join('. ') || null,

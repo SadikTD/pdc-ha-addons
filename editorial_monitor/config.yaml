@@ -1,5 +1,5 @@
 name: Editorial Monitor
-version: "1.4.0"
+version: "1.5.0"
 slug: editorial_monitor
 description: Checks every pitch and published article on the Gamurs board (WGTC, TMS, OS, AOTF) against the syndication guides and WhatsApps what needs you
 url: https://github.com/SadikTD/pdc-ha-addons/tree/main/editorial_monitor

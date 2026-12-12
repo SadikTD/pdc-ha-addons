@@ -157,8 +157,8 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
       const key = l.href.replace(/[#?].*$/, '').replace(/\/$/, '');
       if (seen.has(key)) out.push(f('links.repeat', 'problem', l.href)); else seen.set(key, l);
       const n = words(l.text).length;
-      if (n < 3 || n > 7) out.push(f('links.anchor-length', 'problem', `"${l.text}"`, `${n} word${n === 1 ? '' : 's'}.`));
-      else if (n > 5) out.push(f('links.anchor-length', 'check', `"${l.text}"`, `${n} words; 3 to 5 is the target.`));
+      // The editor's ruling (2026-12-12): 7 words is the limit; shorter anchors are fine.
+      if (n > 7) out.push(f('links.anchor-length', 'problem', `"${l.text}"`, `${n} words; 7 is the most.`));
     }
   });
   const need = site.interlinks;
@@ -266,6 +266,19 @@ const MAJOR = new Set(['image.present', 'source.linked', 'source.social-link', '
   'format.curses', 'links.crime', 'pitch.sources', 'pitch.fresh', 'pitch.sensitive', 'pitch.real', 'pitch.dont-pitch']);
 export const scoreOf = fs => visible(fs).reduce((n, x) => n + (x.severity === 'problem' ? 10 : 1) * (MAJOR.has(x.rule) ? 10 : 1), 0);
 export const findingKey =f => `${f.rule}|${norm(String(f.evidence || '').replace(/^"|"$/g, ''))}`;
+
+// The editor's rulings of 2026-12-12, applied to every new check and, on start, to stored ones:
+// "Comments used rarely" is gone, anchors only count past 7 words, and "Exact quotes" only
+// stands when the tool could read every source in full (an article or an X post). A video's
+// words aren't in its caption, so a quote from a TikTok can't be checked. Stored checks pass no
+// sources, so their quote findings go.
+const FULL_TEXT = new Set(['web', 'x']);
+export function editorRulings(findings, sources = []) {
+  const readable = sources.length > 0 && sources.every(s => FULL_TEXT.has(s.provider) && s.text);
+  return findings.filter(f => f && !['value.comments', 'pitch.description'].includes(f.rule)
+    && !(f.rule === 'value.quotes' && !readable)
+    && !(f.rule === 'links.anchor-length' && words(String(f.evidence || '').replace(/^"|"$/g, '')).length <= 7));
+}
 
 // Wording the editor marked "Never flag this again" ({ rule, text }). A finding whose evidence
 // is that text is dropped; one that lists several ("AR-15, self-driving") loses just that part.

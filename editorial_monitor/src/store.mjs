@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DEFAULT_MODELS, DEFAULT_ORDER, orderOf, usageOf, FREE_NEURONS } from './ai.mjs';
 import { RULES } from './catalog.mjs';
 import { SITES } from './sites.mjs';
-import { scoreOf, verdictOf } from './checks.mjs';
+import { scoreOf, verdictOf, editorRulings } from './checks.mjs';
 
 export function openDb(dataDir) {
   const db = new DatabaseSync(join(dataDir, 'editorial.db'));
@@ -33,9 +33,10 @@ export function openDb(dataDir) {
   // weight change reaches old checks too.
   if (!cols.includes('score')) db.exec('ALTER TABLE checks ADD COLUMN score INTEGER NOT NULL DEFAULT 0');
   // 1.4.0: "Description on the card" isn't flagged any more (the editor's ruling, 2026-12-09).
-  // Only those findings go; everything else on a check, and its Done state, stays as it was.
+  // 1.5.0: the rulings of 2026-12-12 (editorRulings). Only those findings go; everything else
+  // on a check, and its Done state, stays as it was.
   const parse = s => { try { return JSON.parse(s); } catch { return null; } };
-  const drop = fs => (Array.isArray(fs) ? fs.filter(f => f?.rule !== 'pitch.description') : fs);
+  const drop = fs => (Array.isArray(fs) ? editorRulings(fs) : fs);
   const upd = db.prepare('UPDATE checks SET findings = ?, prev_findings = ?, verdict = ?, score = ? WHERE id = ?');
   db.exec('BEGIN');
   for (const r of db.prepare('SELECT id, findings, prev_findings, verdict, score FROM checks WHERE findings IS NOT NULL').all()) {
