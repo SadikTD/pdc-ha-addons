@@ -36,15 +36,15 @@ export function openDb(dataDir) {
   // 1.5.0: the rulings of 2026-12-12 (editorRulings). Only those findings go; everything else
   // on a check, and its Done state, stays as it was.
   const parse = s => { try { return JSON.parse(s); } catch { return null; } };
-  const drop = fs => (Array.isArray(fs) ? editorRulings(fs) : fs);
+  const drop = (fs, cardSources) => (Array.isArray(fs) ? editorRulings(fs, [], cardSources) : fs);
   const upd = db.prepare('UPDATE checks SET findings = ?, prev_findings = ?, verdict = ?, score = ? WHERE id = ?');
   db.exec('BEGIN');
-  for (const r of db.prepare('SELECT id, findings, prev_findings, verdict, score FROM checks WHERE findings IS NOT NULL').all()) {
-    const fs = parse(r.findings);
+  for (const r of db.prepare('SELECT k.id, k.findings, k.prev_findings, k.verdict, k.score, c.sources FROM checks k LEFT JOIN cards c ON c.key = k.card_key WHERE k.findings IS NOT NULL').all()) {
+    const fs = parse(r.findings), cs = r.sources == null ? undefined : parse(r.sources) || [];
     if (!Array.isArray(fs)) continue;
-    const kept = drop(fs), changed = kept.length !== fs.length, score = scoreOf(kept);
+    const kept = drop(fs, cs), changed = kept.length !== fs.length, score = scoreOf(kept);
     if (!changed && score === r.score) continue;
-    const prev = changed && r.prev_findings ? JSON.stringify(drop(parse(r.prev_findings))) : r.prev_findings;
+    const prev = changed && r.prev_findings ? JSON.stringify(drop(parse(r.prev_findings), cs)) : r.prev_findings;
     upd.run(JSON.stringify(kept), prev, changed && r.verdict ? verdictOf(kept) : r.verdict, score, r.id);
   }
   db.exec('COMMIT');

@@ -170,8 +170,9 @@ export function articleChecks(post, { site, cardSources = [], embedTexts = [], c
   for (const l of early) if (words(l.text).length > 4) out.push(f('format.source-link-text', 'check', `"${l.text}"`, 'Only the source\'s name should be the link.'));
 
   // A story about a social post links to it in the text; the embed alone doesn't count (the
-  // editor's rule, 2026-12-09). Any link to the same platform passes.
-  const social = [...cardSources, ...blocks.filter(b => b.type === 'embed' || b.type === 'bare-link').map(b => b.url)].filter(u => u && SOCIAL.has(providerOf(u)));
+  // editor's rule, 2026-12-09). Any link to the same platform passes. Only the pitch card's
+  // sources are what the story is about; a post embedded just to have an embed isn't (2026-12-12).
+  const social = cardSources.filter(u => u && SOCIAL.has(providerOf(u)));
   const textLinks = paras.flatMap(p => links(p.html)).map(l => providerOf(l.href));
   if (social.length && !social.some(u => textLinks.includes(providerOf(u)))) out.push(f('source.social-link', 'problem', social[0], 'No link to this post in the article text; the embed doesn\'t count.'));
 
@@ -271,12 +272,14 @@ export const findingKey =f => `${f.rule}|${norm(String(f.evidence || '').replace
 // "Comments used rarely" is gone, anchors only count past 7 words, and "Exact quotes" only
 // stands when the tool could read every source in full (an article or an X post). A video's
 // words aren't in its caption, so a quote from a TikTok can't be checked. Stored checks pass no
-// sources, so their quote findings go.
+// sources, so their quote findings go. A social-link flag stays only for a post that's on the
+// pitch card (cardSources, when known), not one embedded just to have an embed.
 const FULL_TEXT = new Set(['web', 'x']);
-export function editorRulings(findings, sources = []) {
+export function editorRulings(findings, sources = [], cardSources) {
   const readable = sources.length > 0 && sources.every(s => FULL_TEXT.has(s.provider) && s.text);
   return findings.filter(f => f && !['value.comments', 'pitch.description'].includes(f.rule)
     && !(f.rule === 'value.quotes' && !readable)
+    && !(f.rule === 'source.social-link' && Array.isArray(cardSources) && !cardSources.includes(f.evidence))
     && !(f.rule === 'links.anchor-length' && words(String(f.evidence || '').replace(/^"|"$/g, '')).length <= 7));
 }
 
